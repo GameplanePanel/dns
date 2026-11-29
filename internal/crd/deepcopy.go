@@ -78,14 +78,19 @@ func (in *DNSZoneStatus) deepCopyInto(out *DNSZoneStatus) {
 
 func (in *JournalEntry) deepCopyInto(out *JournalEntry) {
 	*out = *in
-	out.Time = *in.Time.DeepCopy()
-	if in.Changes != nil {
-		out.Changes = make([]JournalChange, len(in.Changes))
-		for i := range in.Changes {
-			in.Changes[i].Record.deepCopyInto(&out.Changes[i].Record)
-			out.Changes[i].Op = in.Changes[i].Op
-		}
+	out.Added = deepCopyRecordSpecs(in.Added)
+	out.Removed = deepCopyRecordSpecs(in.Removed)
+}
+
+func deepCopyRecordSpecs(in []RecordSpec) []RecordSpec {
+	if in == nil {
+		return nil
 	}
+	out := make([]RecordSpec, len(in))
+	for i := range in {
+		in[i].deepCopyInto(&out[i])
+	}
+	return out
 }
 
 // DeepCopy returns an independent copy of z.

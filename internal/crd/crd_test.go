@@ -2,6 +2,7 @@ package crd
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -141,23 +142,22 @@ func TestZoneDeepCopyIsIndependent(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	z.Status.Journal = []JournalEntry{{
-		Serial:  1,
-		Time:    metav1.Now(),
-		Changes: []JournalChange{{Op: "add", Record: RecordSpec{Name: "a.example.com", Type: "A", Values: []string{"192.0.2.1"}}}},
+		Serial: 1,
+		Added:  []RecordSpec{{Name: "a.example.com", Type: "A", Values: []string{"192.0.2.1"}}},
 	}}
 	z.Status.Conditions = []metav1.Condition{{Type: "Ready", Reason: "Old"}}
 
 	cp := z.DeepCopy()
 	cp.Spec.Hosted.Nameservers[0] = "changed"
 	cp.Spec.Hosted.Secondaries[0].Address = "changed"
-	cp.Status.Journal[0].Changes[0].Record.Values[0] = "changed"
+	cp.Status.Journal[0].Added[0].Values[0] = "changed"
 	cp.Status.Conditions[0].Reason = "New"
 	*cp.Status.LastSyncTime = metav1.Time{}
 	cp.Labels = map[string]string{"x": "y"}
 
 	if z.Spec.Hosted.Nameservers[0] != "ns1.secondary.example.net" ||
 		z.Spec.Hosted.Secondaries[0].Address != "203.0.113.10/32" ||
-		z.Status.Journal[0].Changes[0].Record.Values[0] != "192.0.2.1" ||
+		z.Status.Journal[0].Added[0].Values[0] != "192.0.2.1" ||
 		z.Status.Conditions[0].Reason != "Old" ||
 		z.Status.LastSyncTime.IsZero() ||
 		z.Labels != nil {
@@ -188,5 +188,42 @@ func TestRecordSetDeepCopyIsIndependent(t *testing.T) {
 	}
 	if _, ok := list.DeepCopyObject().(*DNSRecordSetList); !ok {
 		t.Fatal("DeepCopyObject of list has wrong type")
+	}
+}
+
+// TestJournalMatchesOperatorShape pins the journal wire shape to the operator
+// CRD (DNSZoneJournalEntry): serial is an int64 and changes are added/removed
+// record lists. A different shape would be pruned by the API server.
+func TestJournalMatchesOperatorShape(t *testing.T) {
+	const statusYAML = `
+serial: 9999999999
+journal:
+  - serial: 9999999999
+    added: [{name: a.example.com, type: A, ttl: 300, values: ["192.0.2.1"]}]
+    removed: [{name: b.example.com, type: A, ttl: 300, values: ["192.0.2.2"]}]
+`
+	var st DNSZoneStatus
+	if err := yaml.Unmarshal([]byte(statusYAML), &st); err != nil {
+		t.Fatalf("unmarshal journal status: %v", err)
+	}
+	if st.Serial != 9999999999 || len(st.Journal) != 1 {
+		t.Fatalf("status wrong: %+v", st)
+	}
+	e := st.Journal[0]
+	if e.Serial != 9999999999 || len(e.Added) != 1 || len(e.Removed) != 1 ||
+		e.Added[0].Name != "a.example.com" || e.Removed[0].Values[0] != "192.0.2.2" {
+		t.Fatalf("journal entry wrong: %+v", e)
+	}
+	data, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, key := range []string{`"serial":9999999999`, `"added":`, `"removed":`} {
+		if !strings.Contains(string(data), key) {
+			t.Fatalf("marshalled journal lacks %s: %s", key, data)
+		}
+	}
+	if strings.Contains(string(data), `"changes"`) || strings.Contains(string(data), `"time"`) {
+		t.Fatalf("journal still carries the old shape: %s", data)
 	}
 }

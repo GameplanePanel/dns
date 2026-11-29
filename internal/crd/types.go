@@ -73,10 +73,10 @@ type HostedSpec struct {
 type SOASpec struct {
 	MName   string `json:"mname"`
 	RName   string `json:"rname"`
-	Refresh uint32 `json:"refresh"`
-	Retry   uint32 `json:"retry"`
-	Expire  uint32 `json:"expire"`
-	Minimum uint32 `json:"minimum"`
+	Refresh int32  `json:"refresh"`
+	Retry   int32  `json:"retry"`
+	Expire  int32  `json:"expire"`
+	Minimum int32  `json:"minimum"`
 }
 
 // SecondarySpec is one allowed secondary of a hosted zone.
@@ -91,24 +91,21 @@ type DNSZoneStatus struct {
 	Message      string             `json:"message,omitempty"`
 	LastSyncTime *metav1.Time       `json:"lastSyncTime,omitempty"`
 	OwnedRecords int32              `json:"ownedRecords,omitempty"`
-	Serial       uint32             `json:"serial,omitempty"`
+	Serial       int64              `json:"serial,omitempty"`
 	Journal      []JournalEntry     `json:"journal,omitempty"`
 	Conditions   []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// JournalEntry records one applied batch of a hosted zone, kept for IXFR
-// (the last 20 serials are retained). The shape is provisional: data-model.md
-// only says "last 20 serial changes".
+// JournalEntry records the record changes applied at one serial of a hosted
+// zone, kept for IXFR (the last 20 serials are retained). Mirrors
+// DNSZoneJournalEntry in the operator CRD.
 type JournalEntry struct {
-	Serial  uint32          `json:"serial"`
-	Time    metav1.Time     `json:"time"`
-	Changes []JournalChange `json:"changes,omitempty"`
-}
-
-// JournalChange is one record added or removed by a batch.
-type JournalChange struct {
-	Op     string     `json:"op"`
-	Record RecordSpec `json:"record"`
+	// Serial is the zone serial this change produced.
+	Serial int64 `json:"serial"`
+	// Added lists the records added at this serial.
+	Added []RecordSpec `json:"added,omitempty"`
+	// Removed lists the records removed at this serial.
+	Removed []RecordSpec `json:"removed,omitempty"`
 }
 
 // DNSZoneList is a list of DNSZone.
