@@ -67,13 +67,26 @@ type SOA struct {
 	Minimum uint32 `json:"minimum"`
 }
 
+// JournalEntry is one change of a hosted zone: the records that the change
+// added and removed, and the serial it produced. The zone manager serves IXFR
+// from these entries.
+type JournalEntry struct {
+	Serial  uint32   `json:"serial"`
+	Added   []Record `json:"added,omitempty"`
+	Removed []Record `json:"removed,omitempty"`
+}
+
 // HostedZone is the full content of a hosted zone, sent by the hub as the body
 // of PUT /v1/hosted/{zone}. The manager swaps it in atomically and sends NOTIFY.
+// Journal holds the last changes that led to Serial (oldest first, at most 20);
+// it is empty when the hub cannot vouch for an unbroken chain, and transfers
+// then fall back to AXFR.
 type HostedZone struct {
-	Serial  uint32   `json:"serial"`
-	SOA     SOA      `json:"soa"`
-	NS      []string `json:"ns"`
-	Records []Record `json:"records"`
+	Serial  uint32         `json:"serial"`
+	SOA     SOA            `json:"soa"`
+	NS      []string       `json:"ns"`
+	Records []Record       `json:"records"`
+	Journal []JournalEntry `json:"journal,omitempty"`
 }
 
 // HostedResponse is returned by PUT /v1/hosted/{zone}.

@@ -190,6 +190,7 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 		}
 	}
 
+	content.Journal = wireJournal(journal)
 	resp, err := m.PutHosted(ctx, apex, content)
 	if err != nil {
 		h.noteFailure(apex, err)
@@ -353,4 +354,27 @@ func journalEntry(serial int64, old, next []managerapi.Record) crd.JournalEntry 
 
 func toSpec(r managerapi.Record) crd.RecordSpec {
 	return crd.RecordSpec{Name: r.Name, Type: r.Type, TTL: int32(r.TTL), Values: append([]string(nil), r.Values...)}
+}
+
+// wireJournal converts the journal kept in DNSZone.status to the wire form.
+func wireJournal(journal []crd.JournalEntry) []managerapi.JournalEntry {
+	if len(journal) == 0 {
+		return nil
+	}
+	out := make([]managerapi.JournalEntry, 0, len(journal))
+	for _, e := range journal {
+		entry := managerapi.JournalEntry{Serial: uint32(e.Serial)}
+		for _, r := range e.Added {
+			entry.Added = append(entry.Added, fromSpec(r))
+		}
+		for _, r := range e.Removed {
+			entry.Removed = append(entry.Removed, fromSpec(r))
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func fromSpec(r crd.RecordSpec) managerapi.Record {
+	return managerapi.Record{Name: r.Name, Type: r.Type, TTL: int(r.TTL), Values: append([]string(nil), r.Values...)}
 }
