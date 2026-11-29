@@ -1,0 +1,28 @@
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS build
+WORKDIR /src
+
+# Build context: the Gameplane repo root, where this repo is the dns/
+# submodule (standalone CI checks it out under dns/ for the same layout).
+COPY dns/go.mod dns/go.sum* ./dns/
+WORKDIR /src/dns
+RUN go mod download
+
+WORKDIR /src
+COPY dns/ ./dns/
+WORKDIR /src/dns
+
+ARG VERSION=dev
+# Cross-compile on the build host ($BUILDPLATFORM above) rather than under
+# QEMU emulation.
+ARG TARGETARCH
+RUN mkdir -p /out && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
+    -trimpath \
+    -ldflags="-s -w -X main.Version=${VERSION}" \
+    -o /out/dns-manager ./cmd/manager
+
+FROM gcr.io/distroless/static:nonroot
+WORKDIR /
+COPY --from=build /out/dns-manager /dns-manager
+USER 65532:65532
+ENTRYPOINT ["/dns-manager"]

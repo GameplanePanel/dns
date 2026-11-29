@@ -1,0 +1,15 @@
+# System dependencies for dns (spec 046). Language libraries stay in go.mod.
+
+component = "dns"
+
+[[dep]]
+name = "go"
+kind = "toolchain"
+version = "go"
+reason = "Compiles and tests the dns module (hub and manager binaries)."
+
+[[dep]]
+name = "golangci-lint"
+kind = "cli"
+version = "golangci_lint"
+reason = "golangci-lint runs on this module with Gameplane's root .golangci.yml (shared go-component.yaml workflow)."
