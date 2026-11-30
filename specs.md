@@ -13,7 +13,7 @@ The hub and the managers speak an mTLS HTTP/JSON protocol. Only the hub's client
 
 ## Hub
 
-Entry point: `cmd/hub/main.go`. Flags: `--cluster-id` (required; goes into ownership markers), `--namespace` (release namespace, where Admin record sets live), `--manager-url provider=https://host:8443` (repeatable; providers cloudflare, ovh, hetzner, rfc2136 and zone), `--tls-cert`, `--tls-key`, `--tls-ca`, plus the controller-runtime leader election and probe flags.
+Entry point: `cmd/hub/main.go`. Flags: `--cluster-id` (required; goes into ownership markers), `--namespace` (release namespace, where Admin record sets live), `--manager-url provider=https://host:8443` (repeatable; providers cloudflare, ovh, hetzner, rfc2136 and zone), `--tls-cert`, `--tls-key`, `--tls-ca`, plus the controller-runtime leader election and probe flags. Metrics are served over HTTPS only (`--metrics-bind-address`, default `:8443`, TLS 1.3, with the hub's own certificate); plain HTTP is never served. The health probes on `:8081` are the kubelet's plain HTTP probes and carry no data.
 
 Reconcilers (`internal/hub`):
 

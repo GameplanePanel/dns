@@ -36,7 +36,7 @@ func zonesFixture(t *testing.T, get func(client.Client, client.ObjectKey, client
 		return base
 	}
 	return interceptor.NewClient(base, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+		Get: func(_ context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 			return get(c, key, obj)
 		},
 	})
