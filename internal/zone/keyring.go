@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
 	"strings"
 	"sync"
 	"time"
@@ -141,8 +140,8 @@ func loadKey(ctx context.Context, secrets client.Reader, namespace, ref string) 
 	return keyEntry{name: dns.CanonicalName(dns.Fqdn(name)), secret: raw, secretB64: b64}, nil
 }
 
-// ByRef returns the key of a tsigSecretRef.
-func (k *Keyring) ByRef(ref string) (keyEntry, bool) {
+// byRefKey returns the key of a tsigSecretRef.
+func (k *Keyring) byRefKey(ref string) (keyEntry, bool) {
 	k.mu.RLock()
 	defer k.mu.RUnlock()
 	e, ok := k.byRef[ref]
@@ -161,7 +160,7 @@ func (k *Keyring) Generate(msg []byte, t *dns.TSIG) ([]byte, error) {
 	if dns.CanonicalName(t.Algorithm) != dns.HmacSHA256 {
 		return nil, dns.ErrKeyAlg
 	}
-	var h hash.Hash = hmac.New(sha256.New, e.secret)
+	h := hmac.New(sha256.New, e.secret)
 	h.Write(msg)
 	return h.Sum(nil), nil
 }

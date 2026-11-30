@@ -230,7 +230,7 @@ func (s *Server) allowed(dz *crd.DNSZone, src netip.Addr, keyName string) bool {
 		if err != nil || !prefix.Contains(src) {
 			continue
 		}
-		key, ok := s.keys.ByRef(sec.TSIGSecretRef)
+		key, ok := s.keys.byRefKey(sec.TSIGSecretRef)
 		if ok && key.name == keyName {
 			return true
 		}

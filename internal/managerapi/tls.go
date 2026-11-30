@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // TLSConfigServer returns the manager's TLS configuration (research R9): TLS 1.3
@@ -63,7 +64,7 @@ func loadIdentity(certFile, keyFile, caFile string) (tls.Certificate, *x509.Cert
 	if err != nil {
 		return tls.Certificate{}, nil, fmt.Errorf("managerapi: load key pair: %w", err)
 	}
-	caPEM, err := os.ReadFile(caFile)
+	caPEM, err := os.ReadFile(filepath.Clean(caFile))
 	if err != nil {
 		return tls.Certificate{}, nil, fmt.Errorf("managerapi: read CA file: %w", err)
 	}

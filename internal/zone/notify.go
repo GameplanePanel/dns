@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/miekg/dns"
@@ -50,10 +51,23 @@ func NewNotifier(base context.Context, zones client.Reader, keys *Keyring, log *
 
 // Notify starts one NOTIFY per allowed secondary of zone apex and returns
 // without waiting for them. Secondaries without a usable TSIG key are skipped.
-func (n *Notifier) Notify(apex string, serial uint32) {
-	ctx, cancel := context.WithTimeout(n.base, 10*time.Second)
-	defer cancel()
-	zones, err := listHosted(ctx, n.zones)
+// The sends outlive ctx (the request that brought the content) and stop when
+// the notifier's base context is done.
+func (n *Notifier) Notify(ctx context.Context, apex string, serial uint32) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(n.base, cancel)
+	go func() {
+		defer cancel()
+		defer stop()
+		n.notifyAll(ctx, apex, serial)
+	}()
+}
+
+// notifyAll sends the NOTIFY to every allowed secondary and waits for them.
+func (n *Notifier) notifyAll(ctx context.Context, apex string, serial uint32) {
+	listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	zones, err := listHosted(listCtx, n.zones)
+	cancel()
 	if err != nil {
 		n.log.Error("NOTIFY skipped: list hosted zones failed", "zone", apex, "error", err)
 		return
@@ -63,25 +77,27 @@ func (n *Notifier) Notify(apex string, serial uint32) {
 		n.log.Warn("NOTIFY skipped: zone is not defined", "zone", apex)
 		return
 	}
+	var wg sync.WaitGroup
 	for _, sec := range dz.Spec.Hosted.Secondaries {
 		prefix, err := parseSecondary(sec.Address)
 		if err != nil {
 			n.log.Error("NOTIFY skipped: bad secondary address", "zone", apex, "error", err)
 			continue
 		}
-		key, ok := n.keys.ByRef(sec.TSIGSecretRef)
+		key, ok := n.keys.byRefKey(sec.TSIGSecretRef)
 		if !ok {
 			n.log.Error("NOTIFY skipped: no usable TSIG key", "zone", apex, "secondary", prefix.Addr().String())
 			continue
 		}
-		go n.sendWithRetry(apex, serial, prefix.Addr(), key)
+		wg.Go(func() { n.sendWithRetry(ctx, apex, serial, prefix.Addr(), key) })
 	}
+	wg.Wait()
 }
 
-func (n *Notifier) sendWithRetry(apex string, serial uint32, addr netip.Addr, key keyEntry) {
+func (n *Notifier) sendWithRetry(ctx context.Context, apex string, serial uint32, addr netip.Addr, key keyEntry) {
 	wait := n.backoff
 	for attempt := 1; attempt <= n.attempts; attempt++ {
-		err := n.exchange(apex, addr, key)
+		err := n.exchange(ctx, apex, addr, key)
 		if err == nil {
 			n.log.Info("NOTIFY acknowledged", "zone", apex, "serial", serial, "secondary", addr.String())
 			return
@@ -91,7 +107,7 @@ func (n *Notifier) sendWithRetry(apex string, serial uint32, addr netip.Addr, ke
 			break
 		}
 		select {
-		case <-n.base.Done():
+		case <-ctx.Done():
 			return
 		case <-time.After(wait):
 		}
@@ -103,7 +119,7 @@ func (n *Notifier) sendWithRetry(apex string, serial uint32, addr netip.Addr, ke
 	n.log.Error("NOTIFY gave up", "zone", apex, "serial", serial, "secondary", addr.String())
 }
 
-func (n *Notifier) exchange(apex string, addr netip.Addr, key keyEntry) error {
+func (n *Notifier) exchange(ctx context.Context, apex string, addr netip.Addr, key keyEntry) error {
 	m := new(dns.Msg)
 	m.SetNotify(dns.Fqdn(apex))
 	m.SetTsig(key.name, dns.HmacSHA256, 300, time.Now().Unix())
@@ -112,7 +128,7 @@ func (n *Notifier) exchange(apex string, addr netip.Addr, key keyEntry) error {
 		Timeout:    n.timeout,
 		TsigSecret: map[string]string{key.name: key.secretB64},
 	}
-	ctx, cancel := context.WithTimeout(n.base, n.timeout)
+	ctx, cancel := context.WithTimeout(ctx, n.timeout)
 	defer cancel()
 	r, _, err := c.ExchangeContext(ctx, m, net.JoinHostPort(addr.String(), n.port))
 	if err != nil {

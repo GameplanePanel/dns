@@ -92,7 +92,7 @@ func (h *Hub) checkZone(ctx context.Context, z *crd.DNSZone, m managerapi.Manage
 	var owned int32
 	if cerr == nil && z.Spec.Kind == crd.ZoneKindProvider {
 		if resp, err := m.Owned(ctx, z.Spec.Zone, h.cluster); err == nil {
-			owned = int32(len(resp.Records))
+			owned = countInt32(len(resp.Records))
 		}
 	}
 	if cerr == nil || !isUnreachable(cerr) {
@@ -117,7 +117,9 @@ func (h *Hub) checkZone(ctx context.Context, z *crd.DNSZone, m managerapi.Manage
 	}); err != nil {
 		return ctrl.Result{}, err
 	}
-	if cerr != nil {
+	// A zone that is not connected is checked again later; the failure itself
+	// is already recorded in the zone status above.
+	if state != crd.Connected {
 		return zoneRecheckAfter, nil
 	}
 	return ctrl.Result{}, nil

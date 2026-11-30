@@ -70,7 +70,7 @@ func (h *Hub) ReconcileRecordSet(ctx context.Context, key types.NamespacedName) 
 			// Hosted content is rebuilt without the record below.
 			continue
 		}
-		st, err := h.withdrawStatus(ctx, &rs, sets, ref, z, old)
+		st, err := h.withdrawStatus(ctx, sets, ref, z, old)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -136,7 +136,7 @@ func (h *Hub) publishSpecRecord(ctx context.Context, rs *crd.DNSRecordSet, zones
 
 // withdrawStatus withdraws a record that left the spec. It returns nil when the
 // entry can be dropped, or a Pending entry that keeps the record listed for retry.
-func (h *Hub) withdrawStatus(ctx context.Context, rs *crd.DNSRecordSet, sets []crd.DNSRecordSet, ref ownerRef, z *crd.DNSZone, old crd.RecordStatus) (*crd.RecordStatus, error) {
+func (h *Hub) withdrawStatus(ctx context.Context, sets []crd.DNSRecordSet, ref ownerRef, z *crd.DNSZone, old crd.RecordStatus) (*crd.RecordStatus, error) {
 	if z.Spec.Paused {
 		return &crd.RecordStatus{Name: old.Name, Type: old.Type, Zone: old.Zone, State: crd.RecordStatePending, Reason: "Pending: zone is paused"}, nil
 	}
@@ -145,16 +145,24 @@ func (h *Hub) withdrawStatus(ctx context.Context, rs *crd.DNSRecordSet, sets []c
 		return nil, err
 	}
 	unlock := h.lockZone(z.Spec.Zone)
-	err = h.withdrawRecord(ctx, z.Spec.Zone, m, sets, ref, old.Name, old.Type)
+	werr := h.withdrawRecord(ctx, z.Spec.Zone, m, sets, ref, old.Name, old.Type)
 	unlock()
-	if err != nil {
-		return &crd.RecordStatus{
-			Name: old.Name, Type: old.Type, Zone: old.Zone,
-			State:  crd.RecordStatePending,
-			Reason: "Pending: withdrawal failed: " + err.Error(),
-		}, nil
+	// A failed withdrawal is not an error of the reconcile: the record stays
+	// listed as Pending so the next pass retries it.
+	return withdrawOutcome(old, werr), nil
+}
+
+// withdrawOutcome returns nil when the withdrawal worked, or the Pending entry
+// that keeps the record listed when it failed.
+func withdrawOutcome(old crd.RecordStatus, werr error) *crd.RecordStatus {
+	if werr == nil {
+		return nil
 	}
-	return nil, nil
+	return &crd.RecordStatus{
+		Name: old.Name, Type: old.Type, Zone: old.Zone,
+		State:  crd.RecordStatePending,
+		Reason: "Pending: withdrawal failed: " + werr.Error(),
+	}
 }
 
 // mergeHosted replaces the placeholders of this set's hosted records with the

@@ -177,10 +177,10 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 	}
 
 	serial := h.nextSerial(z.Status.Serial)
-	if serial > math.MaxUint32 {
-		return nil, fmt.Errorf("hosted zone %s: serial %d exceeds the wire range", apex, serial)
+	if serial < 0 || serial > math.MaxUint32 {
+		return nil, fmt.Errorf("hosted zone %s: serial %d is outside the wire range", apex, serial)
 	}
-	content.Serial = uint32(serial)
+	content.Serial = wireUint32(serial)
 
 	// IXFR needs the previous content. Without it, or when the SOA or NS data
 	// changed, the journal restarts and transfers fall back to AXFR.
@@ -210,7 +210,7 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 	h.noteSuccess(apex)
 
 	now := metav1.NewTime(h.now())
-	owned := int32(len(recs))
+	owned := countInt32(len(recs))
 	if err := h.patchZoneStatus(ctx, z.Name, func(s *crd.DNSZoneStatus) {
 		s.Serial = serial
 		s.Journal = journal
@@ -291,18 +291,34 @@ func soaOf(s crd.SOASpec) managerapi.SOA {
 	return managerapi.SOA{
 		MName:   s.MName,
 		RName:   s.RName,
-		Refresh: uint32(nonNegative(s.Refresh)),
-		Retry:   uint32(nonNegative(s.Retry)),
-		Expire:  uint32(nonNegative(s.Expire)),
-		Minimum: uint32(nonNegative(s.Minimum)),
+		Refresh: wireUint32(int64(s.Refresh)),
+		Retry:   wireUint32(int64(s.Retry)),
+		Expire:  wireUint32(int64(s.Expire)),
+		Minimum: wireUint32(int64(s.Minimum)),
 	}
 }
 
-func nonNegative(v int32) int32 {
+// wireUint32 converts a value to the unsigned 32-bit wire form. Values below
+// zero become zero and values above the range become the largest one.
+func wireUint32(v int64) uint32 {
+	if v >= 0 && v <= math.MaxUint32 {
+		return uint32(v)
+	}
 	if v < 0 {
 		return 0
 	}
-	return v
+	return math.MaxUint32
+}
+
+// countInt32 converts a count to int32, capped at the largest value.
+func countInt32(n int) int32 {
+	if n >= 0 && n <= math.MaxInt32 {
+		return int32(n)
+	}
+	if n < 0 {
+		return 0
+	}
+	return math.MaxInt32
 }
 
 // contentEqual reports whether two hosted contents differ in anything but the serial.
@@ -359,7 +375,7 @@ func journalEntry(serial int64, old, next []managerapi.Record) crd.JournalEntry 
 }
 
 func toSpec(r managerapi.Record) crd.RecordSpec {
-	return crd.RecordSpec{Name: r.Name, Type: r.Type, TTL: int32(r.TTL), Values: append([]string(nil), r.Values...)}
+	return crd.RecordSpec{Name: r.Name, Type: r.Type, TTL: countInt32(r.TTL), Values: append([]string(nil), r.Values...)}
 }
 
 // wireJournal converts the journal kept in DNSZone.status to the wire form.
@@ -369,7 +385,7 @@ func wireJournal(journal []crd.JournalEntry) []managerapi.JournalEntry {
 	}
 	out := make([]managerapi.JournalEntry, 0, len(journal))
 	for _, e := range journal {
-		entry := managerapi.JournalEntry{Serial: uint32(e.Serial)}
+		entry := managerapi.JournalEntry{Serial: wireUint32(e.Serial)}
 		for _, r := range e.Added {
 			entry.Added = append(entry.Added, fromSpec(r))
 		}

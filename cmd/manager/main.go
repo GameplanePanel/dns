@@ -213,7 +213,7 @@ func runHubListener(ctx context.Context, cfg config, mgr ctrl.Manager, handler h
 		runErr = fmt.Errorf("background service: %w", err)
 	}
 	cancel()
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer shutdownCancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil && runErr == nil {
 		runErr = fmt.Errorf("shut down hub listener: %w", err)

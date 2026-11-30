@@ -35,12 +35,12 @@ type handler struct {
 
 func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	out, err := h.m.Health(r.Context())
-	respond(w, http.StatusOK, out, err)
+	respond(w, out, err)
 }
 
 func (h *handler) check(w http.ResponseWriter, r *http.Request) {
 	out, err := h.m.CheckZone(r.Context(), r.PathValue("zone"))
-	respond(w, http.StatusOK, out, err)
+	respond(w, out, err)
 }
 
 func (h *handler) records(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +51,7 @@ func (h *handler) records(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.m.Records(r.Context(), r.PathValue("zone"), name, recordType)
-	respond(w, http.StatusOK, out, err)
+	respond(w, out, err)
 }
 
 func (h *handler) owned(w http.ResponseWriter, r *http.Request) {
@@ -61,7 +61,7 @@ func (h *handler) owned(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.m.Owned(r.Context(), r.PathValue("zone"), cluster)
-	respond(w, http.StatusOK, out, err)
+	respond(w, out, err)
 }
 
 func (h *handler) putRecord(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +74,7 @@ func (h *handler) putRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.m.PutRecord(r.Context(), r.PathValue("zone"), req)
-	respond(w, http.StatusOK, out, err)
+	respond(w, out, err)
 }
 
 func (h *handler) deleteRecord(w http.ResponseWriter, r *http.Request) {
@@ -99,7 +99,7 @@ func (h *handler) putHosted(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.m.PutHosted(r.Context(), r.PathValue("zone"), content)
-	respond(w, http.StatusOK, out, err)
+	respond(w, out, err)
 }
 
 // statusFor maps a protocol error code to its HTTP status.
@@ -124,12 +124,12 @@ func statusFor(code string) int {
 	}
 }
 
-func respond(w http.ResponseWriter, status int, body any, err error) {
+func respond(w http.ResponseWriter, body any, err error) {
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, status, body)
+	writeJSON(w, http.StatusOK, body)
 }
 
 func writeError(w http.ResponseWriter, err error) {

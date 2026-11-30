@@ -78,14 +78,14 @@ func (m *Manager) DeleteRecord(context.Context, string, managerapi.DeleteRecordR
 
 // PutHosted implements managerapi.Manager. The content is validated, swapped in
 // and, when the serial increased, announced to the allowed secondaries.
-func (m *Manager) PutHosted(_ context.Context, zone string, content managerapi.HostedZone) (managerapi.HostedResponse, error) {
+func (m *Manager) PutHosted(ctx context.Context, zone string, content managerapi.HostedZone) (managerapi.HostedResponse, error) {
 	changed, err := m.store.Put(zone, content)
 	if err != nil {
 		return managerapi.HostedResponse{}, err
 	}
 	if changed {
 		m.log.Info("hosted zone updated", "zone", canonical(zone), "serial", content.Serial, "records", len(content.Records))
-		m.notify.Notify(canonical(zone), content.Serial)
+		m.notify.Notify(ctx, canonical(zone), content.Serial)
 	}
 	return managerapi.HostedResponse{Serial: content.Serial}, nil
 }
