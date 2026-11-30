@@ -20,6 +20,9 @@ import (
 	"github.com/GameplanePanel/gameplane/dns/internal/crd"
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 	"github.com/GameplanePanel/gameplane/dns/internal/providers"
+	"github.com/GameplanePanel/gameplane/dns/internal/providers/cloudflare"
+	"github.com/GameplanePanel/gameplane/dns/internal/providers/hetzner"
+	"github.com/GameplanePanel/gameplane/dns/internal/providers/ovh"
 	"github.com/GameplanePanel/gameplane/dns/internal/providers/rfc2136"
 	"github.com/GameplanePanel/gameplane/dns/internal/zone"
 	corev1 "k8s.io/api/core/v1"
@@ -61,9 +64,7 @@ func parseFlags(args []string) (config, error) {
 	}
 
 	switch cfg.provider {
-	case "rfc2136", "zone":
-	case "cloudflare", "ovh", "hetzner":
-		return config{}, fmt.Errorf("provider %q is not built in this version", cfg.provider)
+	case "cloudflare", "ovh", "hetzner", "rfc2136", "zone":
 	case "":
 		return config{}, errors.New("--provider is required")
 	default:
@@ -95,7 +96,7 @@ func run(args []string) error {
 	if cfg.provider == "zone" {
 		return serveZone(ctx, cfg)
 	}
-	return serveRFC2136(ctx, cfg)
+	return serveProvider(ctx, cfg)
 }
 
 // newControllerManager returns the controller-runtime manager whose cache
@@ -124,9 +125,43 @@ func newControllerManager() (ctrl.Manager, error) {
 	return mgr, nil
 }
 
-// serveRFC2136 runs the RFC 2136 manager: a controller-runtime cache for the
-// DNSZone objects, and the hub protocol served over mTLS.
-func serveRFC2136(ctx context.Context, cfg config) error {
+// buildProvider opens the backend of one zone for the provider type the
+// manager was started with.
+func buildProvider(provider, origin string, creds map[string][]byte) (providers.Provider, error) {
+	switch provider {
+	case "cloudflare":
+		c, err := cloudflare.New(origin, creds)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	case "ovh":
+		c, err := ovh.New(origin, creds)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	case "hetzner":
+		c, err := hetzner.New(origin, creds)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	case "rfc2136":
+		c, err := rfc2136.New(origin, creds)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	default:
+		return nil, fmt.Errorf("unknown provider %q", provider)
+	}
+}
+
+// serveProvider runs a provider manager (Cloudflare, OVH, Hetzner or RFC 2136):
+// a controller-runtime cache for the DNSZone objects, and the hub protocol
+// served over mTLS.
+func serveProvider(ctx context.Context, cfg config) error {
 	mgr, err := newControllerManager()
 	if err != nil {
 		return err
@@ -135,16 +170,12 @@ func serveRFC2136(ctx context.Context, cfg config) error {
 		Zones:     mgr.GetClient(),
 		Secrets:   mgr.GetAPIReader(),
 		Namespace: cfg.namespace,
-		Provider:  "rfc2136",
+		Provider:  cfg.provider,
 		Build: func(origin string, creds map[string][]byte) (providers.Provider, error) {
-			c, err := rfc2136.New(origin, creds)
-			if err != nil {
-				return nil, err
-			}
-			return c, nil
+			return buildProvider(cfg.provider, origin, creds)
 		},
 	}
-	handler := managerapi.NewHandler(providers.ManagerFor("rfc2136", Version, zones.Open, nil))
+	handler := managerapi.NewHandler(providers.ManagerFor(cfg.provider, Version, zones.Open, nil))
 	return runHubListener(ctx, cfg, mgr, handler)
 }
 
