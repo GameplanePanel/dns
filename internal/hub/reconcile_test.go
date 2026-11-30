@@ -399,7 +399,7 @@ func TestDependentSRVWithdrawnWhenAddressGoes(t *testing.T) {
 	h, c := newTestHub(t, clock, map[string]managerapi.Manager{"rfc2136": fm}, providerZone("example-com", testZone), setA, setB)
 	mustNoErr(t, reconcileErr(h, "games", "a"), "publish a")
 	// Seed b's SRV as if it had been published while the address still matched.
-	seedOwned(t, fm, "c1", "games", "b", "_second._tcp.play.example.com", "SRV", "0 0 25566 play.example.com.")
+	seedOwned(t, fm, "c1", "games", "b", testZone, "_second._tcp.play.example.com", "SRV", "0 0 25566 play.example.com.")
 	mustNoErr(t, reconcileErr(h, "games", "b"), "reconcile b")
 	if srv := statusOf(getSet(t, c, "games", "b").Status.Records, "_second._tcp.play.example.com", "SRV"); srv == nil || srv.State != crd.RecordStatePublished {
 		t.Fatalf("b SRV before withdraw = %+v", srv)
