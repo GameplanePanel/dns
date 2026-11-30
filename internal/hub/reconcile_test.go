@@ -430,3 +430,24 @@ func hasFinalizer(rs *crd.DNSRecordSet) bool {
 	}
 	return false
 }
+
+func TestPausedProviderZoneGetsNoChange(t *testing.T) {
+	ctx := context.Background()
+	clock := &testClock{t: base}
+	fm := newFakeManager()
+	zone := providerZone("example-com", testZone)
+	zone.Spec.Paused = true
+	h, c := newTestHub(t, clock, map[string]managerapi.Manager{"rfc2136": fm}, zone,
+		gameSet("mc", aRec("play.example.com", "203.0.113.7")))
+
+	_, err := h.ReconcileRecordSet(ctx, keyFor("games", "mc"))
+	mustNoErr(t, err, "reconcile")
+
+	if puts, deletes, _ := fm.counts(); puts != 0 || deletes != 0 {
+		t.Fatalf("paused zone got %d writes and %d deletes, want none", puts, deletes)
+	}
+	st := statusOf(getSet(t, c, "games", "mc").Status.Records, "play.example.com", "A")
+	if st == nil || st.State != crd.RecordStatePending || st.Reason != "Pending: zone is paused" {
+		t.Fatalf("record status = %+v, want Pending: zone is paused", st)
+	}
+}

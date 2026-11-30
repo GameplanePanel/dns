@@ -169,3 +169,23 @@ func TestHostedContentIsResentWithSameSerialOnRecovery(t *testing.T) {
 		t.Fatalf("serial sent on recovery = %d, want %d", got, serial)
 	}
 }
+
+func TestHostedAdminSetOutsideReleaseNamespaceIsRefused(t *testing.T) {
+	ctx := context.Background()
+	clock := &testClock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
+	fm := newFakeManager()
+	stray := adminSet("stray", hostedApex, aRec("www.example.com", "198.51.100.9"))
+	stray.Namespace = "games"
+	h, c := newTestHub(t, clock, map[string]managerapi.Manager{"zone": fm}, hostedZone("example-com", hostedApex), stray)
+
+	if _, err := h.syncHosted(ctx, hostedApex, false); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if content := fm.hosted[hostedApex]; len(content.Records) != 0 {
+		t.Fatalf("hosted records = %+v, want none", content.Records)
+	}
+	st := statusOf(getSet(t, c, "games", "stray").Status.Records, "www.example.com", "A")
+	if st == nil || st.State != crd.RecordStateNotPublished || st.Reason != "Not published: Admin record sets must be in the release namespace" {
+		t.Fatalf("stray admin record status = %+v", st)
+	}
+}

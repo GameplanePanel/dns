@@ -207,3 +207,22 @@ func TestNotifyOnSerialIncrease(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 }
+
+func TestNonQueryOpcodeIsRefused(t *testing.T) {
+	content := testContent(2026112901, "192.0.2.10")
+	f := newFixture(t, "127.0.0.0/8", &content)
+
+	// A signed UPDATE from an allowed secondary, with the SOA question a query would carry.
+	m := new(dns.Msg)
+	m.SetQuestion("example.net.", dns.TypeSOA)
+	m.Opcode = dns.OpcodeUpdate
+	m.SetTsig(testKeyName, dns.HmacSHA256, 300, time.Now().Unix())
+	c := &dns.Client{Net: "udp", Timeout: 2 * time.Second, TsigSecret: map[string]string{testKeyName: testSecret}}
+	r, _, err := c.Exchange(m, f.addr)
+	if err != nil {
+		t.Fatalf("UPDATE message: %v", err)
+	}
+	if r.Rcode != dns.RcodeRefused {
+		t.Fatalf("UPDATE message rcode = %s, want REFUSED", dns.RcodeToString[r.Rcode])
+	}
+}
