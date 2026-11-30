@@ -76,7 +76,7 @@ func newFakeServer(t *testing.T, f *fakeManager) *Client {
 
 func mustRequest(t *testing.T, method, url string) *http.Request {
 	t.Helper()
-	req, err := http.NewRequest(method, url, nil)
+	req, err := http.NewRequestWithContext(t.Context(), method, url, nil)
 	if err != nil {
 		t.Fatalf("NewRequest: %v", err)
 	}

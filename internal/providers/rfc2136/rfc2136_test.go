@@ -127,7 +127,7 @@ func (s *memServer) axfr(w dns.ResponseWriter, r *dns.Msg) {
 // startServer serves memServer over TCP on a loopback port and returns its address.
 func startServer(t *testing.T, secret string) (string, *memServer) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -138,6 +138,7 @@ func startServer(t *testing.T, secret string) (string, *memServer) {
 		Handler:           ms,
 		TsigSecret:        map[string]string{testKeyName: secret},
 		NotifyStartedFunc: func() { close(started) },
+		MsgAcceptFunc:     func(dns.Header) dns.MsgAcceptAction { return dns.MsgAccept },
 	}
 	go func() { _ = srv.ActivateAndServe() }()
 	<-started

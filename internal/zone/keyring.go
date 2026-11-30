@@ -122,7 +122,7 @@ func loadKey(ctx context.Context, secrets client.Reader, namespace, ref string) 
 		}
 		return keyEntry{}, fmt.Errorf("get TSIG secret %s: %w", ref, err)
 	}
-	if sec.Labels[providers.CredentialsLabel] != TSIGLabelValue {
+	if sec.Labels[providers.ProviderLabel] != TSIGLabelValue {
 		return keyEntry{}, fmt.Errorf("TSIG secret %s is not labelled for the zone manager", ref)
 	}
 	name := strings.TrimSpace(string(sec.Data["name"]))

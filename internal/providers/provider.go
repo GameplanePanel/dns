@@ -16,9 +16,9 @@ import (
 	"github.com/GameplanePanel/gameplane/dns/internal/owner"
 )
 
-// CredentialsLabel is the label a credentials Secret must carry, set to the
+// ProviderLabel is the label a credentials Secret must carry, set to the
 // provider type, before a manager reads it (FR-012, research R2).
-const CredentialsLabel = "gameplane.io/dns-credentials"
+const ProviderLabel = "gameplane.io/dns-credentials"
 
 // checkRecordPrefix names the TXT record of the write test (CheckZone).
 const checkRecordPrefix = "_gameplane-check."

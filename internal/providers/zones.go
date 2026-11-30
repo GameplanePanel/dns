@@ -48,7 +48,7 @@ func (z *Zones) Open(ctx context.Context, zone string) (Provider, error) {
 		}
 		return nil, fmt.Errorf("get credentials secret: %w", err)
 	}
-	if sec.Labels[CredentialsLabel] != z.Provider {
+	if sec.Labels[ProviderLabel] != z.Provider {
 		return nil, &managerapi.Error{Code: managerapi.CodeCredentialsRejected, Message: "credentials secret is not labelled for this provider"}
 	}
 	p, err := z.Build(dz.Spec.Zone, sec.Data)

@@ -175,9 +175,9 @@ func ValidateContent(apex string, hz managerapi.HostedZone) error {
 	return nil
 }
 
-// ZoneRRs returns the content of zone apex in AXFR order: the SOA, the apex NS
+// BuildRRs returns the content of zone apex in AXFR order: the SOA, the apex NS
 // records, every record, and the SOA again.
-func ZoneRRs(apex string, hz managerapi.HostedZone) ([]dns.RR, error) {
+func BuildRRs(apex string, hz managerapi.HostedZone) ([]dns.RR, error) {
 	apex = canonical(apex)
 	soa := SOARR(apex, hz.SOA, hz.Serial)
 	out := []dns.RR{soa}

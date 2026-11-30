@@ -68,8 +68,8 @@ func TestSchemeRegistersDNSKinds(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New(%s): %v", kind, err)
 		}
-		if _, ok := obj.(runtime.Object); !ok {
-			t.Fatalf("%s is not a runtime.Object", kind)
+		if obj == nil {
+			t.Fatalf("%s: New returned nil", kind)
 		}
 	}
 	if !s.Recognizes(GroupVersion.WithKind("DNSZone")) {

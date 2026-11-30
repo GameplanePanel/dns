@@ -24,10 +24,10 @@ func keyFor(ns, name string) types.NamespacedName {
 }
 
 // seedOwned writes a record and its marker as server ownerName of cluster would.
-func seedOwned(t *testing.T, fm *fakeManager, cluster, ns, ownerName, recordName, recordType string, values ...string) {
+func seedOwned(t *testing.T, fm *fakeManager, cluster, ns, ownerName, zone, recordName, recordType string, values ...string) {
 	t.Helper()
 	mk := owner.Marker{Cluster: cluster, Namespace: ns, Name: ownerName, Type: recordType}.String()
-	_, err := fm.PutRecord(context.Background(), testZone, managerapi.PutRecordRequest{
+	_, err := fm.PutRecord(context.Background(), zone, managerapi.PutRecordRequest{
 		Record: managerapi.Record{Name: recordName, Type: recordType, TTL: 300, Values: values},
 		Marker: mk,
 	})

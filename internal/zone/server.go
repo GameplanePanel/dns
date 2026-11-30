@@ -152,7 +152,7 @@ func (s *Server) serveSOA(w dns.ResponseWriter, r *dns.Msg, tsig *dns.TSIG, apex
 }
 
 func (s *Server) serveAXFR(w dns.ResponseWriter, r *dns.Msg, src netip.Addr, apex string, hz managerapi.HostedZone) {
-	rrs, err := ZoneRRs(apex, hz)
+	rrs, err := BuildRRs(apex, hz)
 	if err != nil {
 		s.log.Error("build zone for AXFR failed", "zone", apex, "error", err)
 		s.refuse(w, r, src.String(), apex, "AXFR", "zone content cannot be built")

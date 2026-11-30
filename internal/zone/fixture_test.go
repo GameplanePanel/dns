@@ -48,7 +48,7 @@ func tsigSecretObject(name, keyName, secret string) *corev1.Secret {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: testNamespace,
-			Labels:    map[string]string{providers.CredentialsLabel: TSIGLabelValue},
+			Labels:    map[string]string{providers.ProviderLabel: TSIGLabelValue},
 		},
 		Data: map[string][]byte{
 			"name":      []byte(keyName),
@@ -193,13 +193,13 @@ func (f *fixture) exchange(qname string, qtype uint16, keyName, secret string) (
 func freeLoopbackAddr(t *testing.T) string {
 	t.Helper()
 	for i := 0; i < 20; i++ {
-		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		pc, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
 		addr := pc.LocalAddr().String()
 		_ = pc.Close()
-		ln, err := net.Listen("tcp", addr)
+		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", addr)
 		if err != nil {
 			continue
 		}

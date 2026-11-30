@@ -96,14 +96,14 @@ func TestTXTValueIsSplitIntoChunks(t *testing.T) {
 	}
 }
 
-func TestZoneRRsAndSOAValidation(t *testing.T) {
+func TestBuildRRsAndSOAValidation(t *testing.T) {
 	hz := testContent(7, "192.0.2.10")
-	rrs, err := ZoneRRs(testApex, hz)
+	rrs, err := BuildRRs(testApex, hz)
 	if err != nil {
-		t.Fatalf("ZoneRRs: %v", err)
+		t.Fatalf("BuildRRs: %v", err)
 	}
 	if got := rrTypes(rrs); got != "SOA NS A SOA" {
-		t.Fatalf("ZoneRRs = %q", got)
+		t.Fatalf("BuildRRs = %q", got)
 	}
 	bad := hz.SOA
 	bad.Refresh = 0

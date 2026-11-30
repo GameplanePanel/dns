@@ -84,7 +84,7 @@ func TestHandlerRejectsMissingQueryAndFields(t *testing.T) {
 	}
 	for name, body := range bodies {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPut, "/v1/zones/example.com/records", strings.NewReader(body))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/zones/example.com/records", strings.NewReader(body))
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: status %d, want 400", name, rec.Code)
@@ -92,7 +92,7 @@ func TestHandlerRejectsMissingQueryAndFields(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodDelete, "/v1/zones/example.com/records",
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/v1/zones/example.com/records",
 		strings.NewReader(`{"name":"a","type":"A"}`))
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -103,7 +103,7 @@ func TestHandlerRejectsMissingQueryAndFields(t *testing.T) {
 func TestHandlerDeleteReturns204(t *testing.T) {
 	h := NewHandler(&fakeManager{})
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodDelete, "/v1/zones/example.com/records",
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/v1/zones/example.com/records",
 		strings.NewReader(`{"name":"a","type":"A","marker":"m"}`))
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNoContent {
@@ -118,7 +118,7 @@ func TestHandlerBodyLimits(t *testing.T) {
 	big := `{"record":{"name":"a","type":"TXT","ttl":60,"values":["` +
 		strings.Repeat("x", 3<<20) + `"]},"marker":"m"}`
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/v1/zones/example.com/records", strings.NewReader(big)))
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/zones/example.com/records", strings.NewReader(big)))
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("records body: status %d, want 413", rec.Code)
 	}
@@ -127,7 +127,7 @@ func TestHandlerBodyLimits(t *testing.T) {
 	hosted := `{"serial":1,"soa":{},"ns":[],"records":[{"name":"a","type":"TXT","ttl":60,"values":["` +
 		strings.Repeat("x", 3<<20) + `"]}]}`
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/v1/hosted/example.com", bytes.NewBufferString(hosted)))
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/hosted/example.com", bytes.NewBufferString(hosted)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("hosted body: status %d, want 200", rec.Code)
 	}
