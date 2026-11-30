@@ -24,6 +24,7 @@ import (
 	"github.com/GameplanePanel/gameplane/dns/internal/crd"
 	"github.com/GameplanePanel/gameplane/dns/internal/hub"
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
+	"github.com/GameplanePanel/gameplane/dns/internal/managerclient"
 )
 
 // Version is set at build time with -ldflags "-X main.Version=...".
@@ -162,7 +163,7 @@ func buildManagers(values []string, certFile, keyFile, caFile string) (map[strin
 			Timeout:   30 * time.Second,
 			Transport: &http.Transport{TLSClientConfig: tlsCfg},
 		}
-		c, err := managerapi.NewClient(raw, hc)
+		c, err := managerclient.NewClient(raw, hc)
 		if err != nil {
 			return nil, fmt.Errorf("create client for %s: %w", provider, err)
 		}

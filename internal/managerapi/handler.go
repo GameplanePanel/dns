@@ -164,3 +164,12 @@ func decodeBody(w http.ResponseWriter, r *http.Request, limit int64, v any) bool
 	}
 	return true
 }
+
+// asError reports whether err carries a protocol *Error and returns it.
+func asError(err error) (*Error, bool) {
+	var e *Error
+	if errors.As(err, &e) {
+		return e, true
+	}
+	return nil, false
+}
