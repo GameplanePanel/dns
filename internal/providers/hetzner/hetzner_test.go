@@ -140,7 +140,7 @@ func TestGetRecordsPagesAndNames(t *testing.T) {
 }
 
 func TestPutCreatesWithQuotedTXT(t *testing.T) {
-	c, f := newClient(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+	c, f := newClient(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
 		writeJSON(w, 201, map[string]any{"rrset": map[string]any{"id": "x/TXT"}, "action": map[string]any{"id": 7, "status": "success"}})
 	})
 	err := c.PutRecords(context.Background(), []managerapi.Record{
@@ -179,7 +179,7 @@ func TestPutCreatesWithQuotedTXT(t *testing.T) {
 
 // Ownership marker first: a record is never written without its marker in place.
 func TestPutWritesOwnershipMarkerFirst(t *testing.T) {
-	c, f := newClient(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+	c, f := newClient(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
 		writeJSON(w, 201, action("success"))
 	})
 	err := c.PutRecords(context.Background(), []managerapi.Record{
@@ -202,7 +202,7 @@ func TestPutWritesOwnershipMarkerFirst(t *testing.T) {
 
 // A record with no TTL must not send a "ttl" key at all.
 func TestPutOmitsZeroTTLKey(t *testing.T) {
-	c, f := newClient(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+	c, f := newClient(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
 		writeJSON(w, 201, action("success"))
 	})
 	if err := c.PutRecords(context.Background(), []managerapi.Record{{Name: "example.com", Type: "A", Values: []string{"1.2.3.4"}}}); err != nil {
@@ -265,7 +265,7 @@ func TestPutRejectsEmptyValues(t *testing.T) {
 }
 
 func TestActionFailureMapsToProviderError(t *testing.T) {
-	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+	c, _ := newClient(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
 		writeJSON(w, 201, map[string]any{"rrset": map[string]any{}, "action": map[string]any{"id": 7, "status": "error", "error": map[string]string{"code": "x", "message": "leak"}}})
 	})
 	err := c.PutRecords(context.Background(), []managerapi.Record{{Name: "a.example.com", Type: "A", Values: []string{"1.1.1.1"}}})
@@ -273,7 +273,7 @@ func TestActionFailureMapsToProviderError(t *testing.T) {
 }
 
 func TestDeleteWholeSetAndValues(t *testing.T) {
-	c, f := newClient(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+	c, f := newClient(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
 		writeJSON(w, 201, action("success"))
 	})
 	err := c.DeleteRecords(context.Background(), []managerapi.Record{
@@ -329,7 +329,7 @@ func TestErrorMapping(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+			c, _ := newClient(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
 				for k, v := range tc.hdr {
 					w.Header().Set(k, v)
 				}
@@ -356,7 +356,7 @@ func TestErrorMapping(t *testing.T) {
 }
 
 func TestTransportErrorAndCancel(t *testing.T) {
-	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request, _ string) {})
+	c, _ := newClient(t, func(_ http.ResponseWriter, _ *http.Request, _ string) {})
 	c.baseURL = "http://127.0.0.1:1"
 	_, err := c.GetRecords(context.Background())
 	wantCode(t, err, managerapi.CodeProviderError)
