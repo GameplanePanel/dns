@@ -82,8 +82,8 @@ func (h *Hub) ReconcileZone(ctx context.Context, name string) (ctrl.Result, erro
 	return ctrl.Result{}, nil
 }
 
-// checkZone runs CheckZone and records the outcome. A transport failure is
-// retried later and is not remembered as a completed check.
+// checkZone runs CheckZone and records the outcome. A failed check is retried
+// later and is not remembered as a completed check.
 func (h *Hub) checkZone(ctx context.Context, z *crd.DNSZone, m managerapi.Manager) (ctrl.Result, error) {
 	name := z.Name
 	_, cerr := m.CheckZone(ctx, z.Spec.Zone)
@@ -95,7 +95,9 @@ func (h *Hub) checkZone(ctx context.Context, z *crd.DNSZone, m managerapi.Manage
 			owned = countInt32(len(resp.Records))
 		}
 	}
-	if cerr == nil || !isUnreachable(cerr) {
+	// Only a passed check is remembered: a failed one runs again on the
+	// requeue below, so a zone recovers once its credentials are fixed.
+	if cerr == nil {
 		h.mu.Lock()
 		h.checked[name] = checkKey{generation: z.Generation, annotation: z.Annotations[testAnnotation]}
 		h.mu.Unlock()
