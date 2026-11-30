@@ -41,8 +41,11 @@ func NewServer(zones client.Reader, store *Store, keys *Keyring, log *slog.Logge
 
 // Serve listens on addr over UDP and TCP until ctx is done.
 func (s *Server) Serve(ctx context.Context, addr string) error {
-	udp := &dns.Server{Addr: addr, Net: "udp", Handler: s, TsigProvider: s.keys}
-	tcp := &dns.Server{Addr: addr, Net: "tcp", Handler: s, TsigProvider: s.keys}
+	// Accept every well-formed message so that ServeDNS refuses and logs it;
+	// the library default drops some opcodes with NOTIMP before the handler.
+	accept := func(dns.Header) dns.MsgAcceptAction { return dns.MsgAccept }
+	udp := &dns.Server{Addr: addr, Net: "udp", Handler: s, TsigProvider: s.keys, MsgAcceptFunc: accept}
+	tcp := &dns.Server{Addr: addr, Net: "tcp", Handler: s, TsigProvider: s.keys, MsgAcceptFunc: accept}
 	errs := make(chan error, 2)
 	go func() { errs <- udp.ListenAndServe() }()
 	go func() { errs <- tcp.ListenAndServe() }()

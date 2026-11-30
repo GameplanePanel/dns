@@ -211,7 +211,7 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 
 	now := metav1.NewTime(h.now())
 	owned := int32(len(recs))
-	if err := h.patchZoneStatus(ctx, apex, func(s *crd.DNSZoneStatus) {
+	if err := h.patchZoneStatus(ctx, z.Name, func(s *crd.DNSZoneStatus) {
 		s.Serial = serial
 		s.Journal = journal
 		s.OwnedRecords = owned
