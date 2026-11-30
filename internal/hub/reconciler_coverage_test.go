@@ -254,7 +254,6 @@ func TestDeletedSetWithdrawalFailureKeepsFinalizer(t *testing.T) {
 // Deleting a set whose hosted records were published resyncs the hosted zone
 // without them; a refused resync keeps the finalizer.
 func TestDeletedHostedSetIsWithdrawnFromZone(t *testing.T) {
-	ctx := t.Context()
 	cases := []struct {
 		name    string
 		refuse  bool
@@ -270,7 +269,7 @@ func TestDeletedHostedSetIsWithdrawnFromZone(t *testing.T) {
 			h, c := newTestHub(t, clock, map[string]managerapi.Manager{"zone": zone},
 				hostedZone("example-com", hostedApex), gameSet("mc", aRec("www.example.com", "203.0.113.1")))
 			mustNoErr(t, reconcileErr(h, "games", "mc"), "publish")
-			mustNoErr(t, c.Delete(ctx, getSet(t, c, "games", "mc")), "delete set")
+			mustNoErr(t, c.Delete(t.Context(), getSet(t, c, "games", "mc")), "delete set")
 			if tc.refuse {
 				zone.putHostedErr = errFault
 			}
@@ -288,7 +287,7 @@ func TestDeletedHostedSetIsWithdrawnFromZone(t *testing.T) {
 				t.Fatalf("hosted records after delete = %d, want 0", n)
 			}
 			var rs crd.DNSRecordSet
-			if err := c.Get(ctx, keyFor("games", "mc"), &rs); !apierrors.IsNotFound(err) {
+			if err := c.Get(t.Context(), keyFor("games", "mc"), &rs); !apierrors.IsNotFound(err) {
 				t.Fatalf("set after finalize: err = %v, want NotFound", err)
 			}
 		})
