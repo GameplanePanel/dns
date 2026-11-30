@@ -69,6 +69,10 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 		s.refuse(w, r, "", "", "", "unknown source address")
 		return
 	}
+	if r.Opcode != dns.OpcodeQuery {
+		s.refuse(w, r, src.String(), "", "", "only standard queries are served")
+		return
+	}
 	if len(r.Question) != 1 {
 		s.refuse(w, r, src.String(), "", "", "question count is not one")
 		return

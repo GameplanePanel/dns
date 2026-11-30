@@ -69,9 +69,9 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 		if !rs.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if rs.Spec.Owner.Kind == crd.OwnerKindAdmin && rs.Namespace != adminNamespace {
-			continue
-		}
+		// Admin record sets count only in the release namespace; one made
+		// elsewhere is refused with a reason instead of staying Pending.
+		misplaced := rs.Spec.Owner.Kind == crd.OwnerKindAdmin && rs.Namespace != adminNamespace
 		key := keyOf(rs)
 		for _, rec := range rs.Spec.Records {
 			zz := zoneFor(rs, rec.Name, zones)
@@ -80,7 +80,10 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 			}
 			st := crd.RecordStatus{Name: rec.Name, Type: rec.Type, Zone: z.Spec.Zone}
 			k := recKey(rec.Name, rec.Type)
-			if prev, taken := won[k]; taken {
+			if misplaced {
+				st.State = crd.RecordStateNotPublished
+				st.Reason = "Not published: Admin record sets must be in the release namespace"
+			} else if prev, taken := won[k]; taken {
 				st.State = crd.RecordStateNotPublished
 				st.Reason = prev.reason
 			} else {
@@ -205,7 +208,6 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 		return nil, fmt.Errorf("hosted zone %s: manager stored serial %d, want %d", apex, resp.Serial, content.Serial)
 	}
 	h.noteSuccess(apex)
-	h.setMemo(apex, hostedMemo{last: content})
 
 	now := metav1.NewTime(h.now())
 	owned := int32(len(recs))
@@ -219,6 +221,10 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 	}); err != nil {
 		return statuses, err
 	}
+	// Remember the content only once its serial and journal are saved. If the
+	// status write fails, the next sync sends the same content with the same
+	// serial again, which the zone manager accepts as no change.
+	h.setMemo(apex, hostedMemo{last: content})
 	for k := range statuses {
 		for i := range statuses[k] {
 			if statuses[k][i].State == crd.RecordStatePublished {

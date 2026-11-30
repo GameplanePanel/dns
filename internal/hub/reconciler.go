@@ -117,6 +117,12 @@ func (h *Hub) publishSpecRecord(ctx context.Context, rs *crd.DNSRecordSet, zones
 		st.Reason = "Not published: Admin record sets are only valid for Hosted zones"
 		return st
 	}
+	if z.Spec.Paused {
+		// A paused zone gets no change at all: no read, no write.
+		st.State = crd.RecordStatePending
+		st.Reason = "Pending: zone is paused"
+		return st
+	}
 	m, err := h.managerFor(z)
 	if err != nil {
 		st.State = crd.RecordStatePending
