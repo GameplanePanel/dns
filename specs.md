@@ -7,7 +7,7 @@
 Gameplane publishes the DNS records of its GameServers: the address record of each server and the SRV records its template declares. The `dns` component does the publishing. It has two binaries, both built from this repository:
 
 - **hub** (`cmd/hub`): runs in the cluster next to the operator and the API. It watches `DNSZone` and `DNSRecordSet` objects, picks the zone each record belongs to, and asks the right manager to create, replace or remove each record. It has no access to Secrets.
-- **manager** (`cmd/manager`): one process per provider type. `--provider rfc2136` writes records in a provider's zone through dynamic updates. `--provider zone` is the hidden-primary zone manager that holds hosted zones itself. Cloudflare, OVH and Hetzner are named in the flags but are not built in this version; they return a "provider not built in this version" error.
+- **manager** (`cmd/manager`): one process per provider type. `--provider cloudflare`, `ovh`, `hetzner` and `rfc2136` write records in a zone held at that provider. `--provider zone` is the hidden-primary zone manager that holds hosted zones itself.
 
 The hub and the managers speak an mTLS HTTP/JSON protocol. Only the hub's client certificate is accepted (`--tls-ca`, `--hub-cn`). Managers read their `DNSZone` objects through a cached client and their credentials Secrets through an uncached reader, so they never list or watch Secrets. The hub never sees credential values, and no manager response or log line contains one (FR-012).
 
@@ -43,6 +43,14 @@ Both manager kinds share one process shape (`cmd/manager/main.go`): a controller
 Zones are opened by `providers.Zones`: it reads the `DNSZone` (it must be of kind Provider and of this manager's provider type), then the credentials Secret named in `spec.credentialsSecretRef` from the release namespace. A Secret without the label `gameplane.io/dns-credentials=<provider>` is refused with `credentials_rejected`.
 
 **RFC 2136** (`internal/providers/rfc2136`): built on `github.com/libdns/rfc2136`. The Secret keys are `server` (host:port), `tsigName`, `tsigAlgorithm` and `tsigSecret`. Protocol errors map to the contract codes.
+
+**Cloudflare** (`internal/providers/cloudflare`): built on `github.com/libdns/cloudflare`. The Secret key is `apiToken` (Zone.DNS edit and Zone read on the zone). A set is replaced by removing it and adding the new values. TTLs are clamped to what Cloudflare accepts: 0 becomes automatic, below 60 becomes 60, above 86400 becomes 86400.
+
+**OVH** (`internal/providers/ovh`): built on `github.com/libdns/ovh`. The Secret keys are `endpoint` (a named OVH endpoint such as `ovh-eu`, never a URL), `applicationKey`, `applicationSecret` and `consumerKey`. The zone is refreshed after every change, so removals are published too.
+
+**Hetzner** (`internal/providers/hetzner`): a direct client for the Hetzner Cloud API (`https://api.hetzner.cloud/v1`, zone rrsets), because `libdns/hetzner` targets the retired DNS Console API. The Secret key is `apiToken`. Changes that return a running action are polled until they finish.
+
+All three write the ownership marker before the record, so a failure between the two never leaves a record without a marker. They accept only names inside the zone. HTTP 401 maps to `credentials_rejected`, 403 to `no_write_permission`, 404 on the zone to `zone_not_found` and 429 to `rate_limited`.
 
 **Zone manager**: see [Zone manager](#zone-manager).
 
@@ -109,6 +117,6 @@ Everything else is answered REFUSED and logged with the source, the name, the ty
 
 1. **Implement `providers.Provider`** in `internal/providers/<name>/`: get, put and delete one record set in one zone, with no ownership logic. Load the zone's credentials from the `map[string][]byte` the factory passes in; never log them.
 2. **Map the provider's errors** to the contract codes (`managerapi.Code*`): bad credentials → `credentials_rejected`, unknown zone → `zone_not_found`, no write access → `no_write_permission`, throttling → `rate_limited` with `RetryAfterSeconds`. Everything else is `provider_error`.
-3. **Add a command case** in `cmd/manager/main.go`: accept the provider name in `parseFlags`, build the `providers.Zones` factory with that name and the `Build` function, and serve it with `providers.ManagerFor(name, Version, zones.Open, nil)` through `runHubListener`. Remove the "not built in this version" branch for the name.
+3. **Add a command case** in `cmd/manager/main.go`: accept the provider name in `parseFlags` and add its constructor to `buildProvider`; `serveProvider` does the rest.
 4. **Register the type** in the hub: `--manager-url <name>=https://…` must reach the manager, and the `DNSZone` CRD enum (`spec.provider`) must list the name in the Gameplane operator (its `contracts/crds.md`).
 5. **Test it**: unit tests against recorded HTTP fixtures or an in-process server for the provider's library, covering the ownership rules through `ManagerFor` with an in-memory `Provider`, and an entry in the e2e `dns` bucket that skips when the provider's CI credentials are absent.
