@@ -1,0 +1,114 @@
+# dns — specification
+
+> The contract for spec 046 (DNS record managers) lives in the Gameplane repository under `specs/046-dns-record-managers/`. This file describes how the code in this repository behaves today and must stay in step with behaviour changes.
+
+## Overview
+
+Gameplane publishes the DNS records of its GameServers: the address record of each server and the SRV records its template declares. The `dns` component does the publishing. It has two binaries, both built from this repository:
+
+- **hub** (`cmd/hub`): runs in the cluster next to the operator and the API. It watches `DNSZone` and `DNSRecordSet` objects, picks the zone each record belongs to, and asks the right manager to create, replace or remove each record. It has no access to Secrets.
+- **manager** (`cmd/manager`): one process per provider type. `--provider rfc2136` writes records in a provider's zone through dynamic updates. `--provider zone` is the hidden-primary zone manager that holds hosted zones itself. Cloudflare, OVH and Hetzner are named in the flags but are not built in this version; they return a "provider not built in this version" error.
+
+The hub and the managers speak an mTLS HTTP/JSON protocol. Only the hub's client certificate is accepted (`--tls-ca`, `--hub-cn`). Managers read their `DNSZone` objects through a cached client and their credentials Secrets through an uncached reader, so they never list or watch Secrets. The hub never sees credential values, and no manager response or log line contains one (FR-012).
+
+## Hub
+
+Entry point: `cmd/hub/main.go`. Flags: `--cluster-id` (required; goes into ownership markers), `--namespace` (release namespace, where Admin record sets live), `--manager-url provider=https://host:8443` (repeatable; providers cloudflare, ovh, hetzner, rfc2136 and zone), `--tls-cert`, `--tls-key`, `--tls-ca`, plus the controller-runtime leader election and probe flags. Metrics are served over HTTPS only (`--metrics-bind-address`, default `:8443`, TLS 1.3, with the hub's own certificate); plain HTTP is never served. The health probes on `:8081` are the kubelet's plain HTTP probes and carry no data.
+
+Reconcilers (`internal/hub`):
+
+- **Routing** (`route.go`): a record name goes to the zone with the longest suffix that matches on label boundaries (`play.example.com` matches `example.com`, not `ample.com`). Paused zones still match; nothing is changed in them. With no zone, the record is `NotPublished` with the reason `Not published: no connected zone for <name>`.
+- **Record sets** (`reconciler.go`, `apply.go`): every `DNSRecordSet` gets the finalizer `gameplane.local/dns-withdraw`. For each record in a provider zone the hub reads the current records at that name and type and the marker TXT record, then:
+  - a marker naming this cluster and this server, with different values or TTL: replaced → `Published`;
+  - no record: created with its marker → `Published`;
+  - an unowned A or AAAA record whose values all equal the desired ones: left alone, no marker written → `Present`; the SRV records under that name are still published;
+  - an unowned record with any other value → `NotPublished`, the reason names the conflict;
+  - a marker naming another server of this cluster at the same address: the shared-hostname and hand-over rules of the contract apply;
+  - a failed read: nothing changes, the record is `Pending` (FR-010).
+  
+  The hub never deletes or overwrites a record without a matching marker (FR-007). An `Admin` record set is valid only in a Hosted zone.
+- **Withdrawal**: on deletion of a record set, every record it owns is deleted through the manager and the finalizer is removed. While the manager is unreachable the finalizer stays and the set is requeued (FR-005, FR-013). Records removed from the spec are withdrawn the same way.
+- **Queue** (`queue.go`): work is serialised per zone. Failures back off exponentially up to 5 minutes; a `retryAfterSeconds` from the manager is honoured. Nothing is deleted while a manager is unreachable, and every PUT is idempotent (FR-013, FR-014).
+- **Zones** (`zones.go`): on create, on update, and when the annotation `gameplane.local/dns-test` changes, the hub calls `CheckZone` and maps the outcome to `DNSZone.status.state`: `credentials_rejected` → `CredentialsRejected`, `zone_not_found` → `ZoneNotFound`, `no_write_permission` → `NoWritePermission`, transport failure → `ManagerUnreachable`, success → `Connected`; other codes → `Pending`. A zone finalizer withdraws every owned record (`Owned(zone, cluster)`) on deletion, unless `spec.paused` is true, in which case the records are kept.
+- **Hosted zones** (`hosted.go`): the hub builds the full content of a Hosted zone from `spec.hosted` (SOA, nameservers) and every record of every record set routed to it. The serial is `YYYYMMDDnn`, strictly greater than `status.serial`, even when the date did not change or the clock went back. The hub appends a journal entry (added and removed records against the previous content), keeps the last 20, sends the whole content with `PUT /v1/hosted/{zone}`, and then stores serial and journal in `DNSZone.status` (FR-018). Inside a hosted zone an `Admin` record wins over a GameServer record of the same name and type.
+- **Status** (`status.go`): `DNSRecordSet.status.records` and `observedGeneration`, and `DNSZone.status` (`state`, `message`, `ownedRecords`, `lastSyncTime`, `serial`, `journal`) are written with status patches.
+- **Health** (`health.go`): `Health()` is called every 30 seconds per configured manager. After 2 minutes of failures the manager's zones become `ManagerUnreachable`. When it answers again the zones return to `Connected`, the hub resends the last hosted content of a zone managed by `zone` (with the same serial, so a restarted zone manager serves it again), and it requeues every record set that is not `Published` or `Present`.
+
+## Managers
+
+Both manager kinds share one process shape (`cmd/manager/main.go`): a controller-runtime cache for `DNSZone` objects, the hub protocol on `--listen` (default `:8443`) over mTLS, and for `zone` also the DNS listener on `--dns-listen` (default `:53`).
+
+**Provider managers** (`internal/providers`): a provider implements the `Provider` interface (get, put and delete record sets for one zone, with no notion of ownership). The generic adapter `ManagerFor` adds the ownership rules: `Owned` lists the marker TXT records and resolves them; `PutRecord` writes the record and its marker, merging the marker with the values of other types and refusing to replace another cluster's record; `DeleteRecord` re-reads the marker and returns `not_owned` unless it equals the one sent, then removes the record and this type's marker value; `CheckZone` creates and deletes the TXT record `_gameplane-check.<zone>`.
+
+Zones are opened by `providers.Zones`: it reads the `DNSZone` (it must be of kind Provider and of this manager's provider type), then the credentials Secret named in `spec.credentialsSecretRef` from the release namespace. A Secret without the label `gameplane.io/dns-credentials=<provider>` is refused with `credentials_rejected`.
+
+**RFC 2136** (`internal/providers/rfc2136`): built on `github.com/libdns/rfc2136`. The Secret keys are `server` (host:port), `tsigName`, `tsigAlgorithm` and `tsigSecret`. Protocol errors map to the contract codes.
+
+**Zone manager**: see [Zone manager](#zone-manager).
+
+## Protocol
+
+HTTP/JSON over mTLS, port 8443 (`contracts/manager-api.md` in the Gameplane repository is the contract). Records are `{"name": "play.example.com", "type": "A", "ttl": 300, "values": ["198.51.100.7"]}`, with FQDNs without a trailing dot. SRV values have the form `priority weight port target.`.
+
+| Call | Notes |
+|---|---|
+| `GET /v1/health` | `{"provider", "version"}`; the hub's liveness check |
+| `POST /v1/zones/{zone}/check` | `{"ok": true}` or an error; the write test |
+| `GET /v1/zones/{zone}/records?name=&type=` | records of one name and type, owned or not |
+| `GET /v1/zones/{zone}/owned?cluster=` | records whose marker names the cluster, with the marker values |
+| `PUT /v1/zones/{zone}/records` | `{"record", "marker"}`: create or replace one name and type with its marker; idempotent |
+| `DELETE /v1/zones/{zone}/records` | `{"name", "type", "marker"}`: removed only while the marker at the provider equals the one sent; `204` |
+| `PUT /v1/hosted/{zone}` | zone manager only: `{"serial", "soa", "ns", "records", "journal"}`; `{"serial": n}` |
+
+Errors are `{"code", "message", "retryAfterSeconds"}` with the codes `credentials_rejected`, `zone_not_found`, `no_write_permission`, `rate_limited`, `not_owned` and `provider_error`. The handler adds `invalid_request` (malformed body) and `body_too_large`. Record calls on a Hosted zone return `provider_error` with the message "hosted zones are managed through PutHosted".
+
+## Ownership marker
+
+Every record Gameplane creates has a companion TXT record at `_gameplane-owner.<record name>` (`internal/owner`, research R6). A record counts as Gameplane's only when its marker exists and names the cluster and the server.
+
+- **Format**: `v=1;cluster=<id>;ref=<namespace>/<name>;type=<type>`. Exactly four fields in this order; version `1`; identifiers use letters, digits, `.`, `-` and `_`; `ref` has one namespace and one name; `type` is `A`, `AAAA` or `SRV`.
+- **Several types per name**: a name can hold an A and an AAAA record at once, so the marker TXT record carries one value per owned type. Parsing rejects two values for the same type, and values that disagree on cluster or server.
+
+**Rules**
+
+1. The manager writes a marker with each record it publishes and merges, never replaces, the values of other types.
+2. A delete removes a record only while its marker matches the one sent (FR-007). The marker value of that type is removed with it, and the marker TXT record goes when no value is left.
+3. A record without a marker, or with a marker naming another cluster, is never changed. Such a record shows as `NotPublished` (or `Present` for matching A/AAAA values, see Hub).
+4. Within one cluster, a marker of another server is taken over only through the hub's hand-over rules. The manager checks the cluster; the hub decides the hand-over.
+
+## Zone manager
+
+The zone manager is the hidden primary of a Hosted zone (spec 046, FR-015..FR-019). It is `cmd/manager --provider zone`. It holds the whole zone, answers zone transfers to the zone's allowed secondaries only, and never answers public queries. The Gameplane repository's `specs/046-dns-record-managers/research.md` (R4) records the choice of `github.com/miekg/dns`.
+
+**Content** (`internal/zone/store.go`, `build.go`). `PUT /v1/hosted/{zone}` carries the whole zone. The content is validated (SOA names and positive timers; every record name inside the zone; supported types; no SOA record; no CNAME at the apex; no control characters in values; at least one value) before anything is stored, and a refused content leaves the previous one in place. Supported record types are A, AAAA, CNAME, MX, TXT, SRV, CAA and NS. TXT values are split into 255-byte strings. The apex NS records use TTL 3600, because the hub does not send one.
+
+**Serial rules**: a higher serial replaces the content and triggers NOTIFY. A lower serial is refused. The same serial with the same records is accepted without a change, which covers the hub resending content after a restart. The same serial with different records is refused.
+
+**Restart**: the store is in memory. After a restart the zone manager serves nothing for a zone until the hub sends it again. The hub resends the zone when the manager answers again (see Hub, Health), so the serial and journal, which live in `DNSZone.status`, survive the restart (FR-018).
+
+**Who is allowed** (`server.go`). A request is answered only when all of these hold:
+
+1. The question is SOA, AXFR or IXFR. Anything else is refused.
+2. The request carries a TSIG signature that verifies against a key loaded from a Secret (hmac-sha256 only).
+3. The name is the apex of a Hosted `DNSZone` in this cluster, and the zone has content.
+4. The source address is inside a `secondaries[].address` CIDR of that zone, and that secondary's `tsigSecretRef` key has the name the request was signed with.
+
+Everything else is answered REFUSED and logged with the source, the name, the type and the reason. AXFR over UDP is refused. IXFR over UDP is answered with the TC bit so the client retries over TCP.
+
+**Keys** (`keyring.go`). Each TSIG Secret must be in the release namespace, carry the label `gameplane.io/dns-credentials=zone`, and hold `name` (the key name), `algorithm` (`hmac-sha256`) and `secret` (base64). The keyring reloads every 30 seconds. A Secret that fails is skipped and reported by name only.
+
+**Transfers** (`server.go`, `build.go`). AXFR sends the SOA, the apex NS records, every record and the SOA again. IXFR (RFC 1995) is built from the journal the hub sends with the content: the current SOA, then for each change the old SOA, the removed records, the new SOA and the added records, then the current SOA. When the journal does not hold the client's serial, or does not end at the current serial, the answer falls back to AXFR. A client at the current serial gets only the SOA. Messages carry at most 100 RRs each.
+
+**NOTIFY** (`notify.go`). When the serial increases, the manager sends a TSIG-signed NOTIFY to every allowed secondary: the host address of its CIDR, on UDP port 53, signed with that secondary's key. Each secondary gets up to 8 attempts, with the wait starting at 2 seconds, doubling, and capped at 5 minutes. A secondary without a usable key is skipped and logged.
+
+**Health and check**: `Health` reports provider `zone`. `CheckZone` succeeds when the zone is a Hosted zone of this cluster and its SOA data is valid. Otherwise it returns `zone_not_found`, or `provider_error` with the reason, which the hub shows as `Pending`.
+
+**Tests** (`internal/zone/*_test.go`): an in-process server on loopback with a fake cluster client. They cover AXFR with a valid key, without a key, with a wrong key and from outside the CIDR; SOA queries; REFUSED for A queries; IXFR from the journal, its AXFR fallback and the up-to-date answer; NOTIFY on a serial increase only; the serial rules; and the record validation.
+
+## Adding a provider
+
+1. **Implement `providers.Provider`** in `internal/providers/<name>/`: get, put and delete one record set in one zone, with no ownership logic. Load the zone's credentials from the `map[string][]byte` the factory passes in; never log them.
+2. **Map the provider's errors** to the contract codes (`managerapi.Code*`): bad credentials → `credentials_rejected`, unknown zone → `zone_not_found`, no write access → `no_write_permission`, throttling → `rate_limited` with `RetryAfterSeconds`. Everything else is `provider_error`.
+3. **Add a command case** in `cmd/manager/main.go`: accept the provider name in `parseFlags`, build the `providers.Zones` factory with that name and the `Build` function, and serve it with `providers.ManagerFor(name, Version, zones.Open, nil)` through `runHubListener`. Remove the "not built in this version" branch for the name.
+4. **Register the type** in the hub: `--manager-url <name>=https://…` must reach the manager, and the `DNSZone` CRD enum (`spec.provider`) must list the name in the Gameplane operator (its `contracts/crds.md`).
+5. **Test it**: unit tests against recorded HTTP fixtures or an in-process server for the provider's library, covering the ownership rules through `ManagerFor` with an in-memory `Provider`, and an entry in the e2e `dns` bucket that skips when the provider's CI credentials are absent.

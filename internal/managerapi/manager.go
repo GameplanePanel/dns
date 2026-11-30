@@ -1,0 +1,59 @@
+package managerapi
+
+import (
+	"context"
+	"fmt"
+)
+
+// Error codes of the protocol. The hub maps them to DNSZone.status.state and to
+// DNSRecordSet record reasons.
+const (
+	CodeCredentialsRejected = "credentials_rejected"
+	CodeZoneNotFound        = "zone_not_found"
+	CodeNoWritePermission   = "no_write_permission"
+	CodeRateLimited         = "rate_limited"
+	CodeNotOwned            = "not_owned"
+	CodeProviderError       = "provider_error"
+
+	// CodeInvalidRequest and CodeBodyTooLarge are produced by the handler for
+	// malformed or oversized requests. They are not in the provider error set.
+	CodeInvalidRequest = "invalid_request"
+	CodeBodyTooLarge   = "body_too_large"
+)
+
+// Error is the JSON error body of every failed call. It implements error, so
+// the client returns it as *Error and callers use errors.As to read the code.
+type Error struct {
+	Code              string `json:"code"`
+	Message           string `json:"message"`
+	RetryAfterSeconds int    `json:"retryAfterSeconds,omitempty"`
+}
+
+// Error implements error.
+func (e *Error) Error() string {
+	if e.Message == "" {
+		return fmt.Sprintf("managerapi: %s", e.Code)
+	}
+	return fmt.Sprintf("managerapi: %s: %s", e.Code, e.Message)
+}
+
+// Manager is the provider-side contract. Each implementation serves one
+// provider type and every zone of that type in its cluster; it loads the
+// zone's credentials itself and never returns them.
+type Manager interface {
+	// Health reports the provider type and the manager version.
+	Health(ctx context.Context) (HealthResponse, error)
+	// CheckZone runs the write test for zone (create then delete a TXT record).
+	CheckZone(ctx context.Context, zone string) (CheckResponse, error)
+	// Records returns the current records of one name and type, owned or not.
+	Records(ctx context.Context, zone, name, recordType string) (RecordsResponse, error)
+	// Owned returns the records whose ownership marker names cluster.
+	Owned(ctx context.Context, zone, cluster string) (OwnedResponse, error)
+	// PutRecord creates or replaces one name and type together with its marker.
+	PutRecord(ctx context.Context, zone string, req PutRecordRequest) (PutRecordResponse, error)
+	// DeleteRecord removes one name and type when the marker at the provider
+	// equals req.Marker.
+	DeleteRecord(ctx context.Context, zone string, req DeleteRecordRequest) error
+	// PutHosted replaces the full content of a hosted zone.
+	PutHosted(ctx context.Context, zone string, content HostedZone) (HostedResponse, error)
+}

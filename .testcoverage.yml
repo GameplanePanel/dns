@@ -1,0 +1,13 @@
+# Coverage threshold gate for the dns module.
+# Enforced in CI by Gameplane's shared go-component.yaml workflow (go-test-coverage/v2).
+#
+# The dns hub and managers are exercised through httptest round trips, a fake
+# provider Manager and generated mTLS certificates in unit tests. Gate below
+# measured; ratchet up as coverage grows.
+profile: coverage/unit.out
+github-action-output: false
+
+threshold:
+  file: 0
+  package: 0
+  total: 80
