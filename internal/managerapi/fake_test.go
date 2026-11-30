@@ -3,7 +3,6 @@ package managerapi
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 )
 
@@ -60,18 +59,6 @@ func (f *fakeManager) PutHosted(_ context.Context, _ string, content HostedZone)
 		return HostedResponse{}, f.err
 	}
 	return HostedResponse{Serial: content.Serial}, nil
-}
-
-// newFakeServer serves a fakeManager over plain HTTP and returns a Client for it.
-func newFakeServer(t *testing.T, f *fakeManager) *Client {
-	t.Helper()
-	srv := httptest.NewServer(NewHandler(f))
-	t.Cleanup(srv.Close)
-	c, err := NewClient(srv.URL, nil)
-	if err != nil {
-		t.Fatalf("NewClient: %v", err)
-	}
-	return c
 }
 
 func mustRequest(t *testing.T, method, url string) *http.Request {

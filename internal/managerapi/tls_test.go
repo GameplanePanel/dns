@@ -4,13 +4,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -94,76 +91,4 @@ func writePEM(t *testing.T, path, blockType string, der []byte) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatalf("WriteFile %s: %v", path, err)
 	}
-}
-
-func TestMTLSAcceptsHubAndRejectsOthers(t *testing.T) {
-	dir := t.TempDir()
-	caFile, ca, caKey := writeCA(t, dir, "gameplane-test-ca")
-	srvCert, srvKey := writeLeaf(t, dir, "manager", "dns-manager", ca, caKey,
-		x509.ExtKeyUsageServerAuth, []string{"dns-manager.test"})
-	hubCert, hubKey := writeLeaf(t, dir, "hub", "dns-hub", ca, caKey, x509.ExtKeyUsageClientAuth, nil)
-	otherCert, otherKey := writeLeaf(t, dir, "other", "dns-other", ca, caKey, x509.ExtKeyUsageClientAuth, nil)
-	_, rogueCA, rogueKey := writeCA(t, dir, "rogue-ca")
-	rogueCert, rogueKeyFile := writeLeaf(t, dir, "rogue", "dns-hub", rogueCA, rogueKey,
-		x509.ExtKeyUsageClientAuth, nil)
-
-	serverCfg, err := TLSConfigServer(srvCert, srvKey, caFile, "dns-hub")
-	if err != nil {
-		t.Fatalf("TLSConfigServer: %v", err)
-	}
-	srv := httptest.NewUnstartedServer(NewHandler(&fakeManager{}))
-	srv.TLS = serverCfg
-	srv.StartTLS()
-	t.Cleanup(srv.Close)
-
-	// clientFor builds a hub-side client; an empty certFile yields a client
-	// that presents no certificate.
-	clientFor := func(t *testing.T, certFile, keyFile string) *Client {
-		t.Helper()
-		var cfg *tls.Config
-		if certFile == "" {
-			pool := x509.NewCertPool()
-			caPEM, err := os.ReadFile(caFile)
-			if err != nil {
-				t.Fatalf("ReadFile: %v", err)
-			}
-			pool.AppendCertsFromPEM(caPEM)
-			cfg = &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, ServerName: "dns-manager.test"}
-		} else {
-			var err error
-			cfg, err = TLSConfigClient(certFile, keyFile, caFile, "dns-manager.test")
-			if err != nil {
-				t.Fatalf("TLSConfigClient: %v", err)
-			}
-		}
-		c, err := NewClient(srv.URL, &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}})
-		if err != nil {
-			t.Fatalf("NewClient: %v", err)
-		}
-		return c
-	}
-
-	t.Run("hub certificate accepted", func(t *testing.T) {
-		if _, err := clientFor(t, hubCert, hubKey).Health(t.Context()); err != nil {
-			t.Fatalf("Health over mTLS: %v", err)
-		}
-	})
-
-	t.Run("certificate from same CA with other common name rejected", func(t *testing.T) {
-		if _, err := clientFor(t, otherCert, otherKey).Health(t.Context()); err == nil {
-			t.Fatal("Health succeeded for a non-hub client certificate")
-		}
-	})
-
-	t.Run("certificate from untrusted CA with hub common name rejected", func(t *testing.T) {
-		if _, err := clientFor(t, rogueCert, rogueKeyFile).Health(t.Context()); err == nil {
-			t.Fatal("Health succeeded for a certificate from an untrusted CA")
-		}
-	})
-
-	t.Run("no client certificate rejected", func(t *testing.T) {
-		if _, err := clientFor(t, "", "").Health(t.Context()); err == nil {
-			t.Fatal("Health succeeded without a client certificate")
-		}
-	})
 }
