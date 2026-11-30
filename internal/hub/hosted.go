@@ -95,7 +95,7 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 				recs = append(recs, managerapi.Record{
 					Name:   normalizeName(rec.Name),
 					Type:   rec.Type,
-					TTL:    int(rec.TTL),
+					TTL:    recordTTL(rs, z, rec),
 					Values: append([]string(nil), rec.Values...),
 				})
 				st.State = crd.RecordStatePublished
