@@ -18,7 +18,8 @@ import (
 // of its allowed CIDR and gets a TSIG-signed NOTIFY; a failed send is retried
 // with exponential backoff.
 type Notifier struct {
-	base    context.Context
+	// stopped closes when the manager shuts down; pending sends stop then.
+	stopped <-chan struct{}
 	zones   client.Reader
 	keys    *Keyring
 	log     *slog.Logger
@@ -37,7 +38,7 @@ func NewNotifier(base context.Context, zones client.Reader, keys *Keyring, log *
 		log = slog.Default()
 	}
 	return &Notifier{
-		base:     base,
+		stopped:  base.Done(),
 		zones:    zones,
 		keys:     keys,
 		log:      log,
@@ -55,10 +56,17 @@ func NewNotifier(base context.Context, zones client.Reader, keys *Keyring, log *
 // the notifier's base context is done.
 func (n *Notifier) Notify(ctx context.Context, apex string, serial uint32) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(n.base, cancel)
+	finished := make(chan struct{})
+	go func() {
+		select {
+		case <-n.stopped:
+			cancel()
+		case <-finished:
+		}
+	}()
 	go func() {
 		defer cancel()
-		defer stop()
+		defer close(finished)
 		n.notifyAll(ctx, apex, serial)
 	}()
 }
