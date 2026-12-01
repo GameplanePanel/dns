@@ -1,6 +1,7 @@
 // Package hub implements the cluster-side DNS hub of spec 046. It reconciles
 // DNSRecordSet and DNSZone objects against the provider managers (managerapi)
-// and never reads Secrets.
+// and never reads Secrets: the only Secret call it makes is the delete of a
+// zone's Gameplane-created credentials once that zone is removed.
 package hub
 
 import (
@@ -24,6 +25,13 @@ import (
 // before the zone object disappears (unless the zone is paused).
 const ZoneFinalizer = "gameplane.local/dns-zone"
 
+// DeleteCredentialsAnnotation marks a DNSZone whose credentials Secret was
+// created by Gameplane for that zone alone. When such a zone is removed, the
+// hub deletes the Secret after the zone's records are withdrawn, so a later
+// reconnect under the same name starts clean. Zones without it (for example
+// GitOps zones that reference an existing Secret) never lose their Secret.
+const DeleteCredentialsAnnotation = "gameplane.local/dns-delete-credentials"
+
 // zoneManagerKey is the manager key of the zone manager (hosted zones).
 const zoneManagerKey = "zone"
 
@@ -39,10 +47,13 @@ const (
 // Options configures a Hub.
 type Options struct {
 	// Client reads and writes the DNS custom resources. It must not be able to
-	// read Secrets.
+	// read Secrets; it may delete them in CredentialsNamespace.
 	Client client.Client
 	// Namespace is the release namespace where Admin record sets live.
 	Namespace string
+	// CredentialsNamespace holds the provider credentials Secrets. Empty turns
+	// off credentials cleanup on zone removal.
+	CredentialsNamespace string
 	// ClusterID is written into every ownership marker.
 	ClusterID string
 	// Managers maps a provider key (cloudflare, ovh, hetzner, rfc2136, zone)
@@ -56,6 +67,7 @@ type Options struct {
 type Hub struct {
 	c         client.Client
 	namespace string
+	credNS    string
 	cluster   string
 	managers  map[string]managerapi.Manager
 	now       func() time.Time
@@ -90,6 +102,7 @@ func New(o Options) (*Hub, error) {
 	return &Hub{
 		c:         o.Client,
 		namespace: o.Namespace,
+		credNS:    o.CredentialsNamespace,
 		cluster:   o.ClusterID,
 		managers:  managers,
 		now:       now,

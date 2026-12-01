@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -148,8 +149,9 @@ func zoneStateFor(err error) (string, string) {
 }
 
 // finalizeZone withdraws every record the zone owns, unless the zone is paused
-// (records stay in place), then removes the finalizer. A failure keeps the
-// finalizer so that deletion is retried.
+// (records stay in place), deletes the zone's Gameplane-created credentials
+// Secret (see DeleteCredentialsAnnotation), then removes the finalizer. A
+// failure keeps the finalizer so that deletion is retried.
 func (h *Hub) finalizeZone(ctx context.Context, z *crd.DNSZone) error {
 	if !controllerutil.ContainsFinalizer(z, ZoneFinalizer) {
 		return nil
@@ -163,10 +165,31 @@ func (h *Hub) finalizeZone(ctx context.Context, z *crd.DNSZone) error {
 			return err
 		}
 	}
+	if err := h.deleteZoneCredentials(ctx, z); err != nil {
+		return err
+	}
 	orig := z.DeepCopy()
 	controllerutil.RemoveFinalizer(z, ZoneFinalizer)
 	if err := h.c.Patch(ctx, z, client.MergeFrom(orig)); err != nil {
 		return fmt.Errorf("remove finalizer from dns zone %s: %w", z.Name, err)
+	}
+	return nil
+}
+
+// deleteZoneCredentials deletes the credentials Secret of a removed provider
+// zone when the zone carries DeleteCredentialsAnnotation. It runs after the
+// withdrawal, because the manager needs the Secret to withdraw. A Secret that
+// is already gone is not an error.
+func (h *Hub) deleteZoneCredentials(ctx context.Context, z *crd.DNSZone) error {
+	if h.credNS == "" || z.Spec.Kind != crd.ZoneKindProvider || z.Spec.CredentialsSecretRef == "" {
+		return nil
+	}
+	if z.Annotations[DeleteCredentialsAnnotation] != "true" {
+		return nil
+	}
+	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: h.credNS, Name: z.Spec.CredentialsSecretRef}}
+	if err := h.c.Delete(ctx, sec); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete credentials secret %s/%s of dns zone %s: %w", h.credNS, sec.Name, z.Name, err)
 	}
 	return nil
 }
