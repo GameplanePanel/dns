@@ -38,6 +38,14 @@ const (
 	OwnerKindAdmin      = "Admin"
 )
 
+// DeleteCredentialsAnnotation marks a DNSZone whose credentials Secret was
+// created by Gameplane for that zone alone. When such a zone is removed, the
+// hub asks the zone's provider manager to delete the Secret after the zone's
+// records are withdrawn, so a later reconnect under the same name starts
+// clean. Zones without it (for example GitOps zones that reference an existing
+// Secret) never lose their Secret.
+const DeleteCredentialsAnnotation = "gameplane.local/dns-delete-credentials"
+
 // WithdrawFinalizer is added by the hub to every DNSRecordSet so that its
 // records are withdrawn before the object disappears (FR-005).
 const WithdrawFinalizer = "gameplane.local/dns-withdraw"

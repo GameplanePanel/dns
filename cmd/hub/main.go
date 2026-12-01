@@ -60,7 +60,6 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("dns-hub", flag.ContinueOnError)
 	clusterID := fs.String("cluster-id", "", "cluster identity written into ownership markers (required)")
 	namespace := fs.String("namespace", "", "release namespace, where Admin record sets live (required)")
-	credNamespace := fs.String("credentials-namespace", "", "namespace of the provider credentials Secrets; set to delete a removed zone's Gameplane-created Secret")
 	var managerURLs repeated
 	fs.Var(&managerURLs, "manager-url", "provider=https://host:8443 for one manager; repeatable (providers: cloudflare, ovh, hetzner, rfc2136, zone)")
 	tlsCert := fs.String("tls-cert", "", "client certificate for the managers")
@@ -109,11 +108,10 @@ func run(args []string) error {
 	}
 
 	h, err := hub.New(hub.Options{
-		Client:               mgr.GetClient(),
-		Namespace:            *namespace,
-		CredentialsNamespace: *credNamespace,
-		ClusterID:            *clusterID,
-		Managers:             managers,
+		Client:    mgr.GetClient(),
+		Namespace: *namespace,
+		ClusterID: *clusterID,
+		Managers:  managers,
 	})
 	if err != nil {
 		return fmt.Errorf("create hub: %w", err)

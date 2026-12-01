@@ -19,6 +19,10 @@ const (
 	// malformed or oversized requests. They are not in the provider error set.
 	CodeInvalidRequest = "invalid_request"
 	CodeBodyTooLarge   = "body_too_large"
+
+	// CodeNotSupported is produced by the handler when the served Manager does
+	// not implement an optional call (for example CredentialsDeleter).
+	CodeNotSupported = "not_supported"
 )
 
 // Error is the JSON error body of every failed call. It implements error, so
@@ -56,4 +60,15 @@ type Manager interface {
 	DeleteRecord(ctx context.Context, zone string, req DeleteRecordRequest) error
 	// PutHosted replaces the full content of a hosted zone.
 	PutHosted(ctx context.Context, zone string, content HostedZone) (HostedResponse, error)
+}
+
+// CredentialsDeleter is implemented by managers that can delete the
+// Gameplane-created credentials Secret of a removed zone. It is optional, so
+// it is not part of Manager: the handler answers not_supported when the served
+// Manager does not implement it. The hub never touches Secrets itself (FR-012).
+type CredentialsDeleter interface {
+	// DeleteCredentials deletes the credentials Secret of zone once the zone
+	// is being removed and allows it. A Secret that is already gone, or that
+	// the zone does not allow to delete, is not an error.
+	DeleteCredentials(ctx context.Context, zone string) error
 }

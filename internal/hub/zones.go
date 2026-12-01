@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -150,7 +149,7 @@ func zoneStateFor(err error) (string, string) {
 
 // finalizeZone withdraws every record the zone owns, unless the zone is paused
 // (records stay in place), deletes the zone's Gameplane-created credentials
-// Secret (see DeleteCredentialsAnnotation), then removes the finalizer. A
+// Secret through its manager (see crd.DeleteCredentialsAnnotation), then removes the finalizer. A
 // failure keeps the finalizer so that deletion is retried.
 func (h *Hub) finalizeZone(ctx context.Context, z *crd.DNSZone) error {
 	if !controllerutil.ContainsFinalizer(z, ZoneFinalizer) {
@@ -176,20 +175,33 @@ func (h *Hub) finalizeZone(ctx context.Context, z *crd.DNSZone) error {
 	return nil
 }
 
-// deleteZoneCredentials deletes the credentials Secret of a removed provider
-// zone when the zone carries DeleteCredentialsAnnotation. It runs after the
-// withdrawal, because the manager needs the Secret to withdraw. A Secret that
-// is already gone is not an error.
+// deleteZoneCredentials asks the provider manager of a removed zone to delete
+// the zone's credentials Secret when the zone carries
+// crd.DeleteCredentialsAnnotation. The hub itself never touches Secrets
+// (FR-012). It runs after the withdrawal, because the manager needs the Secret
+// to withdraw. A manager that does not support the call (an older version)
+// leaves the Secret in place; any other failure keeps the finalizer so the
+// removal is retried.
 func (h *Hub) deleteZoneCredentials(ctx context.Context, z *crd.DNSZone) error {
-	if h.credNS == "" || z.Spec.Kind != crd.ZoneKindProvider || z.Spec.CredentialsSecretRef == "" {
+	if z.Spec.Kind != crd.ZoneKindProvider || z.Spec.CredentialsSecretRef == "" {
 		return nil
 	}
-	if z.Annotations[DeleteCredentialsAnnotation] != "true" {
+	if z.Annotations[crd.DeleteCredentialsAnnotation] != "true" {
 		return nil
 	}
-	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: h.credNS, Name: z.Spec.CredentialsSecretRef}}
-	if err := h.c.Delete(ctx, sec); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete credentials secret %s/%s of dns zone %s: %w", h.credNS, sec.Name, z.Name, err)
+	m, err := h.managerFor(z)
+	if err != nil {
+		return err
+	}
+	d, ok := m.(managerapi.CredentialsDeleter)
+	if !ok {
+		return nil
+	}
+	if err := d.DeleteCredentials(ctx, z.Spec.Zone); err != nil {
+		if managerCode(err) == managerapi.CodeNotSupported {
+			return nil
+		}
+		return fmt.Errorf("delete credentials of dns zone %s: %w", z.Name, err)
 	}
 	return nil
 }
