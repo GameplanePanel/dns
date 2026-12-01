@@ -133,7 +133,7 @@ type fakeManager struct {
 func (f fakeManager) Start(ctx context.Context) error { return f.start(ctx) }
 
 func TestParseFlagsAcceptsBuiltInProviders(t *testing.T) {
-	for _, provider := range []string{"rfc2136", "zone"} {
+	for _, provider := range []string{"cloudflare", "ovh", "hetzner", "rfc2136", "zone"} {
 		t.Run(provider, func(t *testing.T) {
 			cfg, err := parseFlags(validManagerArgs(provider))
 			if err != nil {
@@ -177,8 +177,6 @@ func TestParseFlagsRejectsInvalidInput(t *testing.T) {
 		want string
 	}{
 		{"no arguments", nil, "--provider is required"},
-		{"unbuilt provider", validManagerArgs("cloudflare"), "is not built in this version"},
-		{"unbuilt ovh", validManagerArgs("ovh"), "is not built in this version"},
 		{"unknown provider", validManagerArgs("bogus"), `unknown provider "bogus"`},
 		{"missing namespace", withoutFlag(validManagerArgs("zone"), "--namespace"), "--namespace is required"},
 		{"missing tls-cert", withoutFlag(validManagerArgs("zone"), "--tls-cert"), "--tls-cert is required"},
@@ -205,8 +203,8 @@ func TestRunRejectsInvalidFlagsBeforeStarting(t *testing.T) {
 		t.Fatalf("run(nil) error = %v, want --provider is required", err)
 	}
 	if err := run([]string{"--provider", "cloudflare"}); err == nil ||
-		!strings.Contains(err.Error(), "is not built in this version") {
-		t.Fatalf("run(cloudflare) error = %v, want not built in this version", err)
+		!strings.Contains(err.Error(), "is required") {
+		t.Fatalf("run(cloudflare) error = %v, want a missing required flag", err)
 	}
 }
 

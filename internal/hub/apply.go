@@ -20,6 +20,16 @@ const (
 	recordSRV  = "SRV"
 )
 
+// recordTTL is the TTL a record is published with. A game server's records
+// take the default TTL of their zone, which the admin sets per zone (spec 046,
+// Assumptions); an admin record keeps the TTL the admin gave it.
+func recordTTL(rs *crd.DNSRecordSet, zone *crd.DNSZone, rec crd.RecordSpec) int {
+	if rs.Spec.Owner.Kind == crd.OwnerKindGameServer && zone.Spec.DefaultTTL > 0 {
+		return int(zone.Spec.DefaultTTL)
+	}
+	return int(rec.TTL)
+}
+
 // publishRecord publishes one A, AAAA or SRV record of rs into a provider zone
 // (spec 046, Edge Cases and FR-007/FR-010/FR-014). The caller holds the zone
 // lock. It never deletes or overwrites a record without a matching marker, and
@@ -27,6 +37,7 @@ const (
 func (h *Hub) publishRecord(ctx context.Context, rs *crd.DNSRecordSet, zone *crd.DNSZone, m managerapi.Manager, rec crd.RecordSpec) crd.RecordStatus {
 	apex := zone.Spec.Zone
 	st := crd.RecordStatus{Name: rec.Name, Type: rec.Type, Zone: apex, State: crd.RecordStatePending}
+	ttl := recordTTL(rs, zone, rec)
 	if _, blocked := h.blocked(apex); blocked {
 		return h.pendingWrite(st, apex)
 	}
@@ -63,7 +74,7 @@ func (h *Hub) publishRecord(ctx context.Context, rs *crd.DNSRecordSet, zone *crd
 		st.State = crd.RecordStateNotPublished
 		st.Reason = "Not published: record exists and is not owned by Gameplane"
 		return st
-	case cur != nil && len(existing.Records) == 1 && sameSet(live, rec.Values) && existing.Records[0].TTL == int(rec.TTL):
+	case cur != nil && len(existing.Records) == 1 && sameSet(live, rec.Values) && existing.Records[0].TTL == ttl:
 		st.State = crd.RecordStatePublished
 		st.AppliedValues = live
 		return st
@@ -83,7 +94,7 @@ func (h *Hub) publishRecord(ctx context.Context, rs *crd.DNSRecordSet, zone *crd
 	}
 
 	req := managerapi.PutRecordRequest{
-		Record: managerapi.Record{Name: rec.Name, Type: rec.Type, TTL: int(rec.TTL), Values: rec.Values},
+		Record: managerapi.Record{Name: rec.Name, Type: rec.Type, TTL: ttl, Values: rec.Values},
 		Marker: h.marker(ref, rec.Type),
 	}
 	resp, err := m.PutRecord(ctx, apex, req)
