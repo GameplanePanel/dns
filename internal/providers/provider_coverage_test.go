@@ -84,7 +84,7 @@ func TestManagerForNilLoggerUsesDefault(t *testing.T) {
 		return newMem(), nil
 	}, nil)
 	h, err := m.Health(t.Context())
-	if err != nil || h != (managerapi.HealthResponse{Provider: "fake", Version: "2.0.0"}) {
+	if err != nil || h != (managerapi.HealthResponse{Provider: "fake", Version: "2.0.0", Instance: managerapi.ProcessInstance()}) {
 		t.Fatalf("Health = %+v, %v", h, err)
 	}
 }

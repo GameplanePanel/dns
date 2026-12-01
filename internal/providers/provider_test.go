@@ -255,7 +255,7 @@ func TestOpenErrorPassesThroughAndUnknownErrorsHideDetail(t *testing.T) {
 
 func TestHealthReportsProviderAndVersion(t *testing.T) {
 	h, err := testManager(newMem(), nil).Health(context.Background())
-	if err != nil || h != (managerapi.HealthResponse{Provider: "fake", Version: "1.0.0"}) {
+	if err != nil || h != (managerapi.HealthResponse{Provider: "fake", Version: "1.0.0", Instance: managerapi.ProcessInstance()}) {
 		t.Fatalf("Health = %+v, %v", h, err)
 	}
 }

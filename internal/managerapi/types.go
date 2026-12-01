@@ -18,6 +18,9 @@ type Record struct {
 type HealthResponse struct {
 	Provider string `json:"provider"`
 	Version  string `json:"version"`
+	// Instance changes every time the manager process starts. The hub uses
+	// it to notice a restart that happened between two health checks.
+	Instance string `json:"instance,omitempty"`
 }
 
 // CheckResponse is returned by POST /v1/zones/{zone}/check.
