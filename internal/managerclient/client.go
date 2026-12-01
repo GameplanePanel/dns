@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,7 +32,10 @@ type Client struct {
 	hc   *http.Client
 }
 
-var _ managerapi.Manager = (*Client)(nil)
+var (
+	_ managerapi.Manager            = (*Client)(nil)
+	_ managerapi.CredentialsDeleter = (*Client)(nil)
+)
 
 // NewClient returns a Client for the manager at the https baseURL (for example
 // "https://dns-cloudflare.gameplane-system.svc:8443"). A nil hc uses a client
@@ -90,6 +94,19 @@ func (c *Client) PutRecord(ctx context.Context, zone string, req managerapi.PutR
 // DeleteRecord implements Manager. A 204 response returns nil.
 func (c *Client) DeleteRecord(ctx context.Context, zone string, req managerapi.DeleteRecordRequest) error {
 	return c.do(ctx, http.MethodDelete, c.endpoint(nil, "v1", "zones", zone, "records"), req, nil)
+}
+
+// DeleteCredentials implements managerapi.CredentialsDeleter. A 204 response
+// returns nil. A manager that predates the route answers a plain 404, which is
+// returned as not_supported like the answer of a manager that does not
+// implement the call.
+func (c *Client) DeleteCredentials(ctx context.Context, zone string) error {
+	err := c.do(ctx, http.MethodDelete, c.endpoint(nil, "v1", "zones", zone, "credentials"), nil, nil)
+	var me *managerapi.Error
+	if errors.As(err, &me) && me.Code == managerapi.CodeProviderError && me.Message == unexpectedStatus(http.StatusNotFound) {
+		return &managerapi.Error{Code: managerapi.CodeNotSupported, Message: "manager does not serve credentials deletion"}
+	}
+	return err
 }
 
 // PutHosted implements Manager.
@@ -169,7 +186,13 @@ func decodeError(resp *http.Response) error {
 		}
 		return &e
 	}
-	return &managerapi.Error{Code: managerapi.CodeProviderError, Message: fmt.Sprintf("unexpected HTTP status %d", resp.StatusCode)}
+	return &managerapi.Error{Code: managerapi.CodeProviderError, Message: unexpectedStatus(resp.StatusCode)}
+}
+
+// unexpectedStatus is the message of the provider_error that stands in for a
+// non-2xx response without a protocol error body.
+func unexpectedStatus(status int) string {
+	return fmt.Sprintf("unexpected HTTP status %d", status)
 }
 
 func retryAfter(header string) int {

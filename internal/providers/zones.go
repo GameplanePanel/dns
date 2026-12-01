@@ -8,18 +8,23 @@ import (
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // Zones opens the Provider of a DNSZone. It reads the zone object through
 // Zones (cached), and the credentials Secret through Secrets (uncached, so the
 // manager never needs list or watch on Secrets). Only Secrets in Namespace that
-// carry the provider's label are read (FR-012).
+// carry the provider's label are read (FR-012). DeleteCredentials removes such
+// a Secret through SecretWriter once its zone is removed.
 type Zones struct {
 	Zones     client.Reader
 	Secrets   client.Reader
 	Namespace string
 	Provider  string
+	// SecretWriter deletes the credentials Secret of a removed zone. Nil turns
+	// the delete off.
+	SecretWriter client.Writer
 	// Build returns the provider for the zone FQDN origin from the Secret data.
 	// Build errors that are *managerapi.Error reach the hub unchanged.
 	Build func(origin string, creds map[string][]byte) (Provider, error)
@@ -56,4 +61,69 @@ func (z *Zones) Open(ctx context.Context, zone string) (Provider, error) {
 		return nil, fmt.Errorf("build provider: %w", err)
 	}
 	return p, nil
+}
+
+// DeleteCredentials deletes the credentials Secret of a removed zone on the
+// hub's request. It acts only while the DNSZone is being deleted, is of kind
+// Provider for this manager's provider, carries crd.DeleteCredentialsAnnotation
+// "true" and names a Secret; and only on a Secret in Namespace that carries
+// this provider's label. A zone or Secret that is already gone, or one that
+// does not allow the delete, is not an error. The delete is bound to the UID
+// read, so a Secret recreated in between is kept. Errors never carry Secret
+// data.
+func (z *Zones) DeleteCredentials(ctx context.Context, zone string) error {
+	var dz crd.DNSZone
+	if err := z.Zones.Get(ctx, client.ObjectKey{Name: zone}, &dz); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("get DNSZone %q: %w", zone, err)
+	}
+	if dz.DeletionTimestamp == nil {
+		return &managerapi.Error{Code: managerapi.CodeInvalidRequest, Message: "zone is not being removed"}
+	}
+	if dz.Annotations[crd.DeleteCredentialsAnnotation] != "true" ||
+		dz.Spec.Kind != crd.ZoneKindProvider || dz.Spec.Provider != z.Provider ||
+		dz.Spec.CredentialsSecretRef == "" {
+		return nil
+	}
+	if z.SecretWriter == nil {
+		return nil
+	}
+	var sec corev1.Secret
+	key := client.ObjectKey{Namespace: z.Namespace, Name: dz.Spec.CredentialsSecretRef}
+	if err := z.Secrets.Get(ctx, key, &sec); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("get credentials secret of zone %q: %w", zone, err)
+	}
+	if sec.Labels[ProviderLabel] != z.Provider {
+		return nil
+	}
+	target := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: sec.Namespace, Name: sec.Name}}
+	if err := z.SecretWriter.Delete(ctx, target, client.Preconditions{UID: &sec.UID}); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("delete credentials secret of zone %q: %w", zone, err)
+	}
+	return nil
+}
+
+// credentialCleanup is a served Manager that also deletes credentials.
+type credentialCleanup struct {
+	managerapi.Manager
+	zones *Zones
+}
+
+// DeleteCredentials implements managerapi.CredentialsDeleter.
+func (c credentialCleanup) DeleteCredentials(ctx context.Context, zone string) error {
+	return c.zones.DeleteCredentials(ctx, zone)
+}
+
+// WithCredentialCleanup returns m with DeleteCredentials served by z, so the
+// handler answers DELETE /v1/zones/{zone}/credentials.
+func WithCredentialCleanup(m managerapi.Manager, z *Zones) managerapi.Manager {
+	return credentialCleanup{Manager: m, zones: z}
 }

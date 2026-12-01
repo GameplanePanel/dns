@@ -167,15 +167,16 @@ func serveProvider(ctx context.Context, cfg config) error {
 		return err
 	}
 	zones := &providers.Zones{
-		Zones:     mgr.GetClient(),
-		Secrets:   mgr.GetAPIReader(),
-		Namespace: cfg.namespace,
-		Provider:  cfg.provider,
+		Zones:        mgr.GetClient(),
+		Secrets:      mgr.GetAPIReader(),
+		SecretWriter: mgr.GetClient(),
+		Namespace:    cfg.namespace,
+		Provider:     cfg.provider,
 		Build: func(origin string, creds map[string][]byte) (providers.Provider, error) {
 			return buildProvider(cfg.provider, origin, creds)
 		},
 	}
-	handler := managerapi.NewHandler(providers.ManagerFor(cfg.provider, Version, zones.Open, nil))
+	handler := managerapi.NewHandler(providers.WithCredentialCleanup(providers.ManagerFor(cfg.provider, Version, zones.Open, nil), zones))
 	return runHubListener(ctx, cfg, mgr, handler)
 }
 

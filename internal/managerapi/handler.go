@@ -25,6 +25,7 @@ func NewHandler(m Manager) http.Handler {
 	mux.HandleFunc("PUT /v1/zones/{zone}/records", h.putRecord)
 	mux.HandleFunc("DELETE /v1/zones/{zone}/records", h.deleteRecord)
 	mux.HandleFunc("GET /v1/zones/{zone}/owned", h.owned)
+	mux.HandleFunc("DELETE /v1/zones/{zone}/credentials", h.deleteCredentials)
 	mux.HandleFunc("PUT /v1/hosted/{zone}", h.putHosted)
 	return mux
 }
@@ -93,6 +94,19 @@ func (h *handler) deleteRecord(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (h *handler) deleteCredentials(w http.ResponseWriter, r *http.Request) {
+	d, ok := h.m.(CredentialsDeleter)
+	if !ok {
+		writeError(w, &Error{Code: CodeNotSupported, Message: "this manager does not delete credentials"})
+		return
+	}
+	if err := d.DeleteCredentials(r.Context(), r.PathValue("zone")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (h *handler) putHosted(w http.ResponseWriter, r *http.Request) {
 	var content HostedZone
 	if !decodeBody(w, r, maxHostedBytes, &content) {
@@ -111,7 +125,7 @@ func statusFor(code string) int {
 		return http.StatusUnauthorized
 	case CodeNoWritePermission:
 		return http.StatusForbidden
-	case CodeZoneNotFound:
+	case CodeZoneNotFound, CodeNotSupported:
 		return http.StatusNotFound
 	case CodeNotOwned:
 		return http.StatusConflict
