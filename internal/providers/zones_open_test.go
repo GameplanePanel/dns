@@ -239,3 +239,35 @@ func TestZonesOpenBuildsProviderFromSecret(t *testing.T) {
 		t.Fatalf("Build credentials token = %q, want the secret data", gotToken)
 	}
 }
+
+// The hub names a zone by its domain (spec.zone), whatever the object is called.
+func TestZonesOpenFindsZoneByDomain(t *testing.T) {
+	c := zonesFixture(t, nil,
+		providerZone("test-lan", "test.lan", crd.ZoneKindProvider, "rfc2136", "creds"),
+		credentialsSecret("creds", map[string]string{ProviderLabel: "rfc2136"}))
+	for _, zone := range []string{"test.lan", "Test.LAN."} {
+		var origin string
+		build := func(o string, _ map[string][]byte) (Provider, error) {
+			origin = o
+			return nil, nil
+		}
+		if _, err := zonesFor(c, build).Open(t.Context(), zone); err != nil {
+			t.Fatalf("Open(%q): %v", zone, err)
+		}
+		if origin != "test.lan" {
+			t.Fatalf("Open(%q) built origin %q, want test.lan", zone, origin)
+		}
+	}
+}
+
+func TestZonesOpenPassesListErrorsThrough(t *testing.T) {
+	base := zonesFixture(t, nil)
+	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return errZonesBackend
+		},
+	})
+	if _, err := zonesFor(c, unusedBuild).Open(t.Context(), "test.lan"); !errors.Is(err, errZonesBackend) {
+		t.Fatalf("Open error = %v, want the list failure", err)
+	}
+}
