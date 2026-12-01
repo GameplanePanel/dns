@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/GameplanePanel/gameplane/dns/internal/crd"
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
@@ -30,14 +31,43 @@ type Zones struct {
 	Build func(origin string, creds map[string][]byte) (Provider, error)
 }
 
-// Open implements Factory.
-func (z *Zones) Open(ctx context.Context, zone string) (Provider, error) {
+// find returns the DNSZone for zone, or nil when there is none. The hub names
+// a zone by its domain (spec.zone, as in /v1/zones/{zone}), so the zone whose
+// spec.zone matches it wins; an object of that name is the fallback.
+func (z *Zones) find(ctx context.Context, zone string) (*crd.DNSZone, error) {
+	var list crd.DNSZoneList
+	if err := z.Zones.List(ctx, &list); err != nil {
+		return nil, fmt.Errorf("list DNSZones: %w", err)
+	}
+	want := canonicalZone(zone)
+	for i := range list.Items {
+		if canonicalZone(list.Items[i].Spec.Zone) == want {
+			return &list.Items[i], nil
+		}
+	}
 	var dz crd.DNSZone
 	if err := z.Zones.Get(ctx, client.ObjectKey{Name: zone}, &dz); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, &managerapi.Error{Code: managerapi.CodeZoneNotFound, Message: "zone is not defined in this cluster"}
+			return nil, nil
 		}
 		return nil, fmt.Errorf("get DNSZone %q: %w", zone, err)
+	}
+	return &dz, nil
+}
+
+// canonicalZone lower-cases a domain and drops its trailing dot.
+func canonicalZone(zone string) string {
+	return strings.TrimSuffix(strings.ToLower(zone), ".")
+}
+
+// Open implements Factory.
+func (z *Zones) Open(ctx context.Context, zone string) (Provider, error) {
+	dz, err := z.find(ctx, zone)
+	if err != nil {
+		return nil, err
+	}
+	if dz == nil {
+		return nil, &managerapi.Error{Code: managerapi.CodeZoneNotFound, Message: "zone is not defined in this cluster"}
 	}
 	if dz.Spec.Kind != crd.ZoneKindProvider || dz.Spec.Provider != z.Provider {
 		return nil, &managerapi.Error{Code: managerapi.CodeZoneNotFound, Message: "zone is not served by this manager"}
@@ -72,12 +102,12 @@ func (z *Zones) Open(ctx context.Context, zone string) (Provider, error) {
 // read, so a Secret recreated in between is kept. Errors never carry Secret
 // data.
 func (z *Zones) DeleteCredentials(ctx context.Context, zone string) error {
-	var dz crd.DNSZone
-	if err := z.Zones.Get(ctx, client.ObjectKey{Name: zone}, &dz); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("get DNSZone %q: %w", zone, err)
+	dz, err := z.find(ctx, zone)
+	if err != nil {
+		return err
+	}
+	if dz == nil {
+		return nil
 	}
 	if dz.DeletionTimestamp == nil {
 		return &managerapi.Error{Code: managerapi.CodeInvalidRequest, Message: "zone is not being removed"}

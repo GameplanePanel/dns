@@ -259,3 +259,16 @@ func TestWithCredentialCleanupServesDeleteCredentials(t *testing.T) {
 		t.Fatalf("Health = %+v, %v; want the wrapped manager's answer", h, err)
 	}
 }
+
+// The hub asks for the cleanup by domain; the object has another name.
+func TestDeleteCredentialsFindsZoneByDomain(t *testing.T) {
+	z := removingZone()
+	z.Name = "example-com"
+	f := newCredFixture(t, z, labelledSecret())
+	if err := f.zones().DeleteCredentials(context.Background(), "example.com"); err != nil {
+		t.Fatalf("DeleteCredentials: %v", err)
+	}
+	if f.secretExists(t) {
+		t.Fatal("credentials secret still exists")
+	}
+}
