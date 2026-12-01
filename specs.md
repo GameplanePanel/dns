@@ -32,7 +32,7 @@ Reconcilers (`internal/hub`):
 - **Zones** (`zones.go`): on create, on update, and when the annotation `gameplane.local/dns-test` changes, the hub calls `CheckZone` and maps the outcome to `DNSZone.status.state`: `credentials_rejected` → `CredentialsRejected`, `zone_not_found` → `ZoneNotFound`, `no_write_permission` → `NoWritePermission`, transport failure → `ManagerUnreachable`, success → `Connected`; other codes → `Pending`. A zone finalizer withdraws every owned record (`Owned(zone, cluster)`) on deletion, unless `spec.paused` is true, in which case the records are kept.
 - **Hosted zones** (`hosted.go`): the hub builds the full content of a Hosted zone from `spec.hosted` (SOA, nameservers) and every record of every record set routed to it. The serial is `YYYYMMDDnn`, strictly greater than `status.serial`, even when the date did not change or the clock went back. The hub appends a journal entry (added and removed records against the previous content), keeps the last 20, sends the whole content with `PUT /v1/hosted/{zone}`, and then stores serial and journal in `DNSZone.status` (FR-018). Inside a hosted zone an `Admin` record wins over a GameServer record of the same name and type.
 - **Status** (`status.go`): `DNSRecordSet.status.records` and `observedGeneration`, and `DNSZone.status` (`state`, `message`, `ownedRecords`, `lastSyncTime`, `serial`, `journal`) are written with status patches.
-- **Health** (`health.go`): `Health()` is called every 30 seconds per configured manager. After 2 minutes of failures the manager's zones become `ManagerUnreachable`. When it answers again the zones return to `Connected`, the hub resends the last hosted content of a zone managed by `zone` (with the same serial, so a restarted zone manager serves it again), and it requeues every record set that is not `Published` or `Present`.
+- **Health** (`health.go`): `Health()` is called every 30 seconds per configured manager. After 2 minutes of failures the manager's zones become `ManagerUnreachable`. When it answers again the zones return to `Connected`, the hub resends the last hosted content of a zone managed by `zone` (with the same serial, so a restarted zone manager serves it again), and it requeues every record set that is not `Published` or `Present`. Every manager also reports a process `instance` that changes on each start; when it differs from the last one seen, the hub runs the same recovery even if the manager was never down long enough to be marked, so a quick zone manager restart does not leave a hosted zone empty.
 
 ## Managers
 
@@ -60,7 +60,7 @@ HTTP/JSON over mTLS, port 8443 (`contracts/manager-api.md` in the Gameplane repo
 
 | Call | Notes |
 |---|---|
-| `GET /v1/health` | `{"provider", "version"}`; the hub's liveness check |
+| `GET /v1/health` | `{"provider", "version", "instance"}`; the hub's liveness check; `instance` changes on every manager start |
 | `POST /v1/zones/{zone}/check` | `{"ok": true}` or an error; the write test |
 | `GET /v1/zones/{zone}/records?name=&type=` | records of one name and type, owned or not |
 | `GET /v1/zones/{zone}/owned?cluster=` | records whose marker names the cluster, with the marker values |

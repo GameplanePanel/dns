@@ -66,7 +66,7 @@ var _ managerapi.Manager = (*adapter)(nil)
 
 // Health implements managerapi.Manager.
 func (a *adapter) Health(context.Context) (managerapi.HealthResponse, error) {
-	return managerapi.HealthResponse{Provider: a.name, Version: a.version}, nil
+	return managerapi.HealthResponse{Provider: a.name, Version: a.version, Instance: managerapi.ProcessInstance()}, nil
 }
 
 // CheckZone implements managerapi.Manager: it creates a probe TXT record and

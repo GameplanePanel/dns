@@ -36,7 +36,7 @@ var _ managerapi.Manager = (*Manager)(nil)
 
 // Health implements managerapi.Manager.
 func (m *Manager) Health(context.Context) (managerapi.HealthResponse, error) {
-	return managerapi.HealthResponse{Provider: Provider, Version: m.version}, nil
+	return managerapi.HealthResponse{Provider: Provider, Version: m.version, Instance: managerapi.ProcessInstance()}, nil
 }
 
 // CheckZone implements managerapi.Manager. The zone must be defined as a

@@ -13,6 +13,8 @@ import (
 type managerHealth struct {
 	failingSince time.Time
 	unreachable  bool
+	// instance is the process identifier the manager last reported.
+	instance string
 }
 
 func (h *Hub) healthOf(name string) *managerHealth {
@@ -29,18 +31,24 @@ func (h *Hub) healthOf(name string) *managerHealth {
 // CheckHealth asks every manager for its health once. After healthGrace of
 // continuous failures the manager's zones are marked ManagerUnreachable. When a
 // manager answers again its zones return to Connected, its hosted content is
-// sent again, and the record sets that are not Published are requeued.
+// sent again, and the record sets that are not Published are requeued. The
+// same recovery runs when a manager reports a new process instance, so a
+// restart shorter than the grace period still gets its hosted content back.
 func (h *Hub) CheckHealth(ctx context.Context) error {
 	var errs []error
 	for name, m := range h.managers {
-		_, err := m.Health(ctx)
+		resp, err := m.Health(ctx)
 		st := h.healthOf(name)
 		now := h.now()
 		if err == nil {
 			wasDown := st.unreachable
+			restarted := st.instance != "" && resp.Instance != "" && resp.Instance != st.instance
+			if resp.Instance != "" {
+				st.instance = resp.Instance
+			}
 			st.failingSince = time.Time{}
 			st.unreachable = false
-			if wasDown {
+			if wasDown || restarted {
 				if rerr := h.recoverManager(ctx, name); rerr != nil {
 					errs = append(errs, rerr)
 				}
