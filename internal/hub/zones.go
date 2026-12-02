@@ -75,7 +75,7 @@ func (h *Hub) ReconcileZone(ctx context.Context, name string) (ctrl.Result, erro
 	}
 
 	if z.Spec.Kind == crd.ZoneKindHosted {
-		if _, err := h.syncHosted(ctx, name, false); err != nil {
+		if _, err := h.syncHosted(ctx, z.Spec.Zone, false); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
