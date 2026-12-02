@@ -189,3 +189,22 @@ func TestHostedAdminSetOutsideReleaseNamespaceIsRefused(t *testing.T) {
 		t.Fatalf("stray admin record status = %+v", st)
 	}
 }
+
+// A hosted zone reaches its zone manager when it is connected, before any
+// record set routes to it, although its object name is not its domain.
+func TestHostedZoneIsSentOnConnectWithoutRecordSets(t *testing.T) {
+	ctx := context.Background()
+	clock := &testClock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
+	fm := newFakeManager()
+	h, c := newTestHub(t, clock, map[string]managerapi.Manager{"zone": fm}, hostedZone("example-com", hostedApex))
+
+	if _, err := h.ReconcileZone(ctx, "example-com"); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if s := getZone(t, c, "example-com").Status.Serial; s != 2026112901 {
+		t.Fatalf("zone serial = %d, want 2026112901", s)
+	}
+	if got := fm.hosted[hostedApex].Serial; got != 2026112901 {
+		t.Fatalf("manager serial = %d, want 2026112901", got)
+	}
+}
