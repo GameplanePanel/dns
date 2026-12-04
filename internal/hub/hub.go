@@ -71,6 +71,9 @@ type Hub struct {
 	hosted    map[string]hostedMemo
 	checked   map[string]checkKey
 	health    map[string]*managerHealth
+	// changed holds the provider zones a record was written to or deleted
+	// from since their status was last refreshed (see refreshChangedZones).
+	changed map[string]bool
 }
 
 // New returns a Hub. ClusterID and Client are required.
@@ -101,6 +104,7 @@ func New(o Options) (*Hub, error) {
 		hosted:    map[string]hostedMemo{},
 		checked:   map[string]checkKey{},
 		health:    map[string]*managerHealth{},
+		changed:   map[string]bool{},
 	}, nil
 }
 
