@@ -103,6 +103,7 @@ func (h *Hub) publishRecord(ctx context.Context, rs *crd.DNSRecordSet, zone *crd
 		return h.pendingWrite(st, apex)
 	}
 	h.noteSuccess(apex)
+	h.markChanged(apex)
 	st.State = crd.RecordStatePublished
 	st.AppliedValues = resp.Applied.Values
 	if len(st.AppliedValues) == 0 {
@@ -238,6 +239,7 @@ func (h *Hub) deleteOwned(ctx context.Context, apex string, m managerapi.Manager
 	})
 	if err == nil {
 		h.noteSuccess(apex)
+		h.markChanged(apex)
 		return nil
 	}
 	if managerCode(err) == managerapi.CodeNotOwned {

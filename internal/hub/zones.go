@@ -2,7 +2,9 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -239,4 +241,74 @@ func (h *Hub) withdrawZone(ctx context.Context, z *crd.DNSZone) error {
 	}
 	h.noteSuccess(apex)
 	return nil
+}
+
+// markChanged notes that a record was written to or deleted from provider
+// zone apex, so its status counts need a refresh.
+func (h *Hub) markChanged(apexes ...string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, apex := range apexes {
+		h.changed[normalizeName(apex)] = true
+	}
+}
+
+// refreshChangedZones sets status.ownedRecords and status.lastSyncTime of every
+// provider zone that changed since its last refresh (FR-023). The count comes
+// from the manager, like the count the zone check records. Only a change
+// refreshes a zone, so the zone status patch, which requeues the zone's record
+// sets, does not start a loop: those reconciles write nothing. A zone whose
+// refresh fails stays marked and is tried again after the next change or
+// reconcile.
+func (h *Hub) refreshChangedZones(ctx context.Context) error {
+	h.mu.Lock()
+	apexes := make([]string, 0, len(h.changed))
+	for apex := range h.changed {
+		apexes = append(apexes, apex)
+	}
+	clear(h.changed)
+	h.mu.Unlock()
+	if len(apexes) == 0 {
+		return nil
+	}
+	slices.Sort(apexes)
+
+	zones, err := h.listZones(ctx)
+	if err != nil {
+		h.markChanged(apexes...)
+		return err
+	}
+	var errs []error
+	for _, apex := range apexes {
+		z := findZone(zones, apex)
+		if z == nil || z.Spec.Kind != crd.ZoneKindProvider {
+			continue
+		}
+		if err := h.refreshProviderZone(ctx, z); err != nil {
+			h.markChanged(apex)
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// refreshProviderZone counts the records this cluster owns in provider zone z
+// and writes the count and the sync time to the zone status.
+func (h *Hub) refreshProviderZone(ctx context.Context, z *crd.DNSZone) error {
+	m, err := h.managerFor(z)
+	if err != nil {
+		return err
+	}
+	unlock := h.lockZone(z.Spec.Zone)
+	resp, err := m.Owned(ctx, z.Spec.Zone, h.cluster)
+	unlock()
+	if err != nil {
+		return fmt.Errorf("count owned records of %s: %w", z.Spec.Zone, err)
+	}
+	now := metav1.NewTime(h.now())
+	owned := countInt32(len(resp.Records))
+	return h.patchZoneStatus(ctx, z.Name, func(s *crd.DNSZoneStatus) {
+		s.OwnedRecords = owned
+		s.LastSyncTime = &now
+	})
 }

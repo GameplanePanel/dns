@@ -11,6 +11,9 @@ import (
 
 // managerHealth is the health state of one configured manager.
 type managerHealth struct {
+	// lastOK is when the manager last answered a health check (zero until
+	// it first does).
+	lastOK       time.Time
 	failingSince time.Time
 	unreachable  bool
 	// instance is the process identifier the manager last reported.
@@ -28,8 +31,9 @@ func (h *Hub) healthOf(name string) *managerHealth {
 	return st
 }
 
-// CheckHealth asks every manager for its health once. After healthGrace of
-// continuous failures the manager's zones are marked ManagerUnreachable. When a
+// CheckHealth asks every manager for its health once. A manager that has not
+// answered for healthGrace has its zones marked ManagerUnreachable (see
+// unreachableDue). When a
 // manager answers again its zones return to Connected, its hosted content is
 // sent again, and the record sets that are not Published are requeued. The
 // same recovery runs when a manager reports a new process instance, so a
@@ -46,6 +50,7 @@ func (h *Hub) CheckHealth(ctx context.Context) error {
 			if resp.Instance != "" {
 				st.instance = resp.Instance
 			}
+			st.lastOK = now
 			st.failingSince = time.Time{}
 			st.unreachable = false
 			if wasDown || restarted {
@@ -58,7 +63,7 @@ func (h *Hub) CheckHealth(ctx context.Context) error {
 		if st.failingSince.IsZero() {
 			st.failingSince = now
 		}
-		if !st.unreachable && now.Sub(st.failingSince) >= healthGrace {
+		if !st.unreachable && st.unreachableDue(now) {
 			st.unreachable = true
 			if merr := h.markManagerZones(ctx, name, st.failingSince); merr != nil {
 				errs = append(errs, merr)
@@ -66,6 +71,23 @@ func (h *Hub) CheckHealth(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// unreachableDue reports whether a failing manager has been silent long enough
+// to be marked unreachable. The outage began after the last answer, so the
+// time is counted from lastOK: counting from the first failed check would add
+// up to one healthInterval on top of healthGrace. The check only runs every
+// healthInterval, so the threshold is half an interval short of healthGrace:
+// the check that falls healthGrace after lastOK marks the manager even when it
+// runs a little early, so a stopped manager is marked within healthGrace of
+// stopping (spec 046 US5: "within 2 minutes"). Before the first answer the first failure is the
+// only reference.
+func (st *managerHealth) unreachableDue(now time.Time) bool {
+	since := st.lastOK
+	if since.IsZero() {
+		since = st.failingSince
+	}
+	return now.Sub(since) >= healthGrace-healthInterval/2
 }
 
 // markManagerZones sets every zone served by manager name to ManagerUnreachable.
