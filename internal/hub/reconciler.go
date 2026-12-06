@@ -94,6 +94,9 @@ func (h *Hub) ReconcileRecordSet(ctx context.Context, key types.NamespacedName) 
 	if err := h.patchSetRecords(ctx, key, out); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := h.refreshChangedZones(ctx); err != nil {
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{RequeueAfter: h.requeueFor(out)}, nil
 }
 
@@ -269,5 +272,5 @@ func (h *Hub) finalizeSet(ctx context.Context, rs *crd.DNSRecordSet, zones []crd
 	if err := h.c.Patch(ctx, rs, client.MergeFrom(orig)); err != nil {
 		return fmt.Errorf("remove finalizer from record set %s/%s: %w", rs.Namespace, rs.Name, err)
 	}
-	return nil
+	return h.refreshChangedZones(ctx)
 }
