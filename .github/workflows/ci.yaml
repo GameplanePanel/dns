@@ -20,6 +20,6 @@ concurrency:
 
 jobs:
   ci:
-    uses: GameplanePanel/Gameplane/.github/workflows/go-component.yaml@08f937610d148d725be865adb44ccc8b008485ca # master
+    uses: GameplanePanel/Gameplane/.github/workflows/go-component.yaml@9639ca956c5349f69bd32762d82f8f633aed49cc # master
     with:
       dockerfiles: Dockerfile.hub Dockerfile.manager
