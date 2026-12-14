@@ -21,7 +21,6 @@ concurrency:
 
 jobs:
   ci:
-    uses: GameplanePanel/Gameplane/.github/workflows/go-component.yaml@772d7bd92f6f713749b4bfa0cf79c8e072d10613 # TEMP: Gameplane ci/e2e-on-component-prs
+    uses: GameplanePanel/Gameplane/.github/workflows/go-component.yaml@6d94bff6b879fc61b9fed28256e2ed4196c9b02a # master
     with:
       dockerfiles: Dockerfile.hub Dockerfile.manager
-      gameplane-ref: ci/e2e-on-component-prs # TEMP: drop once the Gameplane PR merges
