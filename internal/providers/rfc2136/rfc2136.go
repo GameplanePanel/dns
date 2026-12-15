@@ -99,14 +99,9 @@ func (c *Client) GetRecords(ctx context.Context) ([]managerapi.Record, error) {
 
 // PutRecords implements providers.Provider: each named set is replaced in one UPDATE.
 func (c *Client) PutRecords(ctx context.Context, records []managerapi.Record) error {
-	var recs []libdns.Record
-	for _, r := range records {
-		if len(r.Values) == 0 {
-			return fmt.Errorf("rfc2136: record %s %s has no values", r.Name, r.Type)
-		}
-		for _, v := range r.Values {
-			recs = append(recs, c.rr(r, v))
-		}
+	recs, err := c.rrs(records, false)
+	if err != nil {
+		return err
 	}
 	if _, err := c.p.SetRecords(ctx, c.origin, recs); err != nil {
 		return classify(err)
@@ -116,15 +111,9 @@ func (c *Client) PutRecords(ctx context.Context, records []managerapi.Record) er
 
 // DeleteRecords implements providers.Provider. A record without values removes its whole set.
 func (c *Client) DeleteRecords(ctx context.Context, records []managerapi.Record) error {
-	var recs []libdns.Record
-	for _, r := range records {
-		if len(r.Values) == 0 {
-			recs = append(recs, c.rr(r, ""))
-			continue
-		}
-		for _, v := range r.Values {
-			recs = append(recs, c.rr(r, v))
-		}
+	recs, err := c.rrs(records, true)
+	if err != nil {
+		return err
 	}
 	if _, err := c.p.DeleteRecords(ctx, c.origin, recs); err != nil {
 		return classify(err)
@@ -132,13 +121,48 @@ func (c *Client) DeleteRecords(ctx context.Context, records []managerapi.Record)
 	return nil
 }
 
-func (c *Client) rr(r managerapi.Record, data string) libdns.RR {
+// rr converts one value of a record set into the library's form. A name
+// outside the zone is an invalid request, because libdns.RelativeName would
+// pass it through unchanged and the server would read it under the zone.
+func (c *Client) rr(r managerapi.Record, data string) (libdns.RR, error) {
+	name := dnsname.Canonical(r.Name)
+	if name != c.origin && !strings.HasSuffix(name, "."+c.origin) {
+		return libdns.RR{}, &managerapi.Error{Code: managerapi.CodeInvalidRequest, Message: "record name is outside the zone"}
+	}
 	return libdns.RR{
-		Name: libdns.RelativeName(r.Name, c.origin),
+		Name: libdns.RelativeName(name, c.origin),
 		TTL:  time.Duration(r.TTL) * time.Second,
 		Type: strings.ToUpper(r.Type),
 		Data: data,
+	}, nil
+}
+
+// rrs converts records to the library's form: one RR per value, or one RR
+// without data for a record without values (a whole-set delete when
+// wholeSet is true).
+func (c *Client) rrs(records []managerapi.Record, wholeSet bool) ([]libdns.Record, error) {
+	var out []libdns.Record
+	for _, r := range records {
+		if len(r.Values) == 0 {
+			if !wholeSet {
+				return nil, fmt.Errorf("rfc2136: record %s %s has no values", r.Name, r.Type)
+			}
+			rr, err := c.rr(r, "")
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, rr)
+			continue
+		}
+		for _, v := range r.Values {
+			rr, err := c.rr(r, v)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, rr)
+		}
 	}
+	return out, nil
 }
 
 // serverAddress adds the DNS port when the server is given without one.

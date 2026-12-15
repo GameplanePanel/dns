@@ -177,7 +177,10 @@ func (c *Client) PutRecords(ctx context.Context, records []managerapi.Record) er
 
 func (c *Client) putSet(ctx context.Context, r managerapi.Record) error {
 	typ := strings.ToUpper(r.Type)
-	name := c.relativeName(r.Name)
+	name, err := c.relativeName(r.Name)
+	if err != nil {
+		return err
+	}
 	values := encodeValues(typ, r.Values)
 	ttl := clampTTL(r.TTL)
 
@@ -186,7 +189,7 @@ func (c *Client) putSet(ctx context.Context, r managerapi.Record) error {
 		body.TTL = &ttl
 	}
 	var created actionResponse
-	err := c.do(ctx, http.MethodPost, c.zonePath("rrsets"), body, &created)
+	err = c.do(ctx, http.MethodPost, c.zonePath("rrsets"), body, &created)
 	if err == nil {
 		return c.waitAction(ctx, created.Action)
 	}
@@ -227,9 +230,11 @@ func (c *Client) DeleteRecords(ctx context.Context, records []managerapi.Record)
 
 func (c *Client) deleteSet(ctx context.Context, r managerapi.Record) error {
 	typ := strings.ToUpper(r.Type)
-	name := c.relativeName(r.Name)
+	name, err := c.relativeName(r.Name)
+	if err != nil {
+		return err
+	}
 	var resp actionResponse
-	var err error
 	if len(r.Values) == 0 {
 		err = c.do(ctx, http.MethodDelete, c.zonePath("rrsets", name, typ), nil, &resp)
 	} else {
@@ -385,13 +390,19 @@ func (c *Client) zonePath(segments ...string) string {
 	return p
 }
 
-// relativeName turns an FQDN into the zone-relative name the API uses ("@" is the apex).
-func (c *Client) relativeName(name string) string {
+// relativeName turns an FQDN into the zone-relative name the API uses ("@" is
+// the apex). A name outside the zone is an invalid request: trimming nothing
+// off it would write it under the zone instead.
+func (c *Client) relativeName(name string) (string, error) {
 	name = dnsname.Canonical(name)
 	if name == c.origin || name == apexName || name == "" {
-		return apexName
+		return apexName, nil
 	}
-	return strings.TrimSuffix(name, "."+c.origin)
+	rel, inside := strings.CutSuffix(name, "."+c.origin)
+	if !inside {
+		return "", &managerapi.Error{Code: managerapi.CodeInvalidRequest, Message: "record name is outside the zone"}
+	}
+	return rel, nil
 }
 
 // absoluteName turns an API RRSet name into an FQDN without a trailing dot.

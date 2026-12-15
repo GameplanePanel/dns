@@ -92,10 +92,14 @@ func (h *Hub) checkZone(ctx context.Context, z *crd.DNSZone, m managerapi.Manage
 	_, cerr := m.CheckZone(ctx, z.Spec.Zone)
 	state, msg := zoneStateFor(cerr)
 
+	// The owned count is written only when it was read: a failed Owned call
+	// keeps the count the status already holds instead of resetting it to 0.
 	var owned int32
+	ownedKnown := false
 	if cerr == nil && z.Spec.Kind == crd.ZoneKindProvider {
 		if resp, err := m.Owned(ctx, z.Spec.Zone, h.cluster); err == nil {
 			owned = countInt32(len(resp.Records))
+			ownedKnown = true
 		}
 	}
 	// Only a passed check is remembered: a failed one runs again on the
@@ -115,6 +119,8 @@ func (h *Hub) checkZone(ctx context.Context, z *crd.DNSZone, m managerapi.Manage
 		s.Message = msg
 		if cerr == nil {
 			s.LastSyncTime = &now
+		}
+		if ownedKnown {
 			s.OwnedRecords = owned
 		}
 	}); err != nil {
