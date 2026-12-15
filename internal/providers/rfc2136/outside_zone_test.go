@@ -24,7 +24,9 @@ func TestNamesOutsideZoneAreRefusedBeforeSending(t *testing.T) {
 	for name, call := range map[string]func() error{
 		"put":           func() error { return c.PutRecords(t.Context(), []managerapi.Record{outside}) },
 		"delete values": func() error { return c.DeleteRecords(t.Context(), []managerapi.Record{outside}) },
-		"delete set":    func() error { return c.DeleteRecords(t.Context(), []managerapi.Record{{Name: outside.Name, Type: "A"}}) },
+		"delete set": func() error {
+			return c.DeleteRecords(t.Context(), []managerapi.Record{{Name: outside.Name, Type: "A"}})
+		},
 	} {
 		err := call()
 		var me *managerapi.Error
