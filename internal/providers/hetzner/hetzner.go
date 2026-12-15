@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 	"github.com/GameplanePanel/gameplane/dns/internal/providers"
 )
@@ -58,7 +59,7 @@ var _ providers.Provider = (*Client)(nil)
 // New builds the Client for the zone origin (FQDN) from the credentials Secret
 // data. Errors name the missing key, never its value.
 func New(origin string, creds map[string][]byte) (*Client, error) {
-	origin = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(origin)), ".")
+	origin = dnsname.Canonical(origin)
 	if origin == "" {
 		return nil, errors.New("hetzner: zone origin is empty")
 	}
@@ -68,7 +69,7 @@ func New(origin string, creds map[string][]byte) (*Client, error) {
 		missing = append(missing, KeyAPIToken)
 	}
 	if len(missing) > 0 {
-		return nil, credentialsError("credentials secret has missing or invalid keys: " + strings.Join(missing, ", "))
+		return nil, providers.CredentialsError("credentials secret has missing or invalid keys: " + strings.Join(missing, ", "))
 	}
 	return &Client{
 		origin:       origin,
@@ -386,7 +387,7 @@ func (c *Client) zonePath(segments ...string) string {
 
 // relativeName turns an FQDN into the zone-relative name the API uses ("@" is the apex).
 func (c *Client) relativeName(name string) string {
-	name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
+	name = dnsname.Canonical(name)
 	if name == c.origin || name == apexName || name == "" {
 		return apexName
 	}
@@ -499,8 +500,4 @@ func unquoteTXT(v string) string {
 		s = strings.TrimSpace(s[i:])
 	}
 	return sb.String()
-}
-
-func credentialsError(msg string) error {
-	return &managerapi.Error{Code: managerapi.CodeCredentialsRejected, Message: msg}
 }

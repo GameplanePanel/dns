@@ -1,7 +1,7 @@
 // Package managerapi defines the hub to manager protocol of Gameplane spec 046
 // (contracts/manager-api.md): the wire types, the Manager interface that every
-// provider manager implements, an HTTP/JSON client used by the hub, and an
-// HTTP handler that serves a Manager.
+// manager implements, the mTLS configurations of both sides, and the HTTP
+// handler that serves a Manager. The hub's client is internal/managerclient.
 package managerapi
 
 // Record is one DNS record set (one name and type) on the wire. The name is an

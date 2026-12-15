@@ -11,6 +11,7 @@ import (
 
 	"github.com/miekg/dns"
 
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 )
 
@@ -33,11 +34,6 @@ var servedTypes = map[string]uint16{
 	"NS":    dns.TypeNS,
 }
 
-// canonical returns the lowercase form of a name without its trailing dot.
-func canonical(name string) string {
-	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
-}
-
 // invalid is the error for content the zone manager refuses to hold.
 func invalid(format string, args ...any) error {
 	return &managerapi.Error{Code: managerapi.CodeInvalidRequest, Message: fmt.Sprintf(format, args...)}
@@ -45,10 +41,10 @@ func invalid(format string, args ...any) error {
 
 // ValidateSOA reports whether the SOA data can start a zone.
 func ValidateSOA(soa managerapi.SOA) error {
-	if _, ok := dns.IsDomainName(dns.Fqdn(canonical(soa.MName))); !ok || canonical(soa.MName) == "" {
+	if _, ok := dns.IsDomainName(dns.Fqdn(dnsname.Canonical(soa.MName))); !ok || dnsname.Canonical(soa.MName) == "" {
 		return fmt.Errorf("SOA mname %q is not a domain name", soa.MName)
 	}
-	if _, ok := dns.IsDomainName(dns.Fqdn(canonical(soa.RName))); !ok || canonical(soa.RName) == "" {
+	if _, ok := dns.IsDomainName(dns.Fqdn(dnsname.Canonical(soa.RName))); !ok || dnsname.Canonical(soa.RName) == "" {
 		return fmt.Errorf("SOA rname %q is not a domain name", soa.RName)
 	}
 	for name, v := range map[string]uint32{"refresh": soa.Refresh, "retry": soa.Retry, "expire": soa.Expire, "minimum": soa.Minimum} {
@@ -64,8 +60,8 @@ func ValidateSOA(soa managerapi.SOA) error {
 func SOARR(apex string, soa managerapi.SOA, serial uint32) dns.RR {
 	return &dns.SOA{
 		Hdr:     dns.RR_Header{Name: dns.Fqdn(apex), Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: soa.Minimum},
-		Ns:      dns.Fqdn(canonical(soa.MName)),
-		Mbox:    dns.Fqdn(canonical(soa.RName)),
+		Ns:      dns.Fqdn(dnsname.Canonical(soa.MName)),
+		Mbox:    dns.Fqdn(dnsname.Canonical(soa.RName)),
 		Serial:  serial,
 		Refresh: soa.Refresh,
 		Retry:   soa.Retry,
@@ -78,8 +74,8 @@ func SOARR(apex string, soa managerapi.SOA, serial uint32) dns.RR {
 // Records must lie inside zone apex; SOA records and CNAME records at the apex
 // are refused.
 func RecordRRs(apex string, r managerapi.Record) ([]dns.RR, error) {
-	apex = canonical(apex)
-	name := canonical(r.Name)
+	apex = dnsname.Canonical(apex)
+	name := dnsname.Canonical(r.Name)
 	if name == "" || !dns.IsSubDomain(dns.Fqdn(apex), dns.Fqdn(name)) {
 		return nil, invalid("record %q is outside zone %s", r.Name, apex)
 	}
@@ -144,7 +140,7 @@ func nsRRs(apex string, names []string) []dns.RR {
 	for _, n := range names {
 		out = append(out, &dns.NS{
 			Hdr: dns.RR_Header{Name: dns.Fqdn(apex), Rrtype: dns.TypeNS, Class: dns.ClassINET, Ttl: apexNSTTL},
-			Ns:  dns.Fqdn(canonical(n)),
+			Ns:  dns.Fqdn(dnsname.Canonical(n)),
 		})
 	}
 	return out
@@ -153,7 +149,7 @@ func nsRRs(apex string, names []string) []dns.RR {
 // ValidateContent checks a full zone content without building the RRs twice.
 // It is the check PutHosted runs before it stores anything.
 func ValidateContent(apex string, hz managerapi.HostedZone) error {
-	if canonical(apex) == "" {
+	if dnsname.Canonical(apex) == "" {
 		return invalid("zone name is empty")
 	}
 	if hz.Serial == 0 {
@@ -163,7 +159,7 @@ func ValidateContent(apex string, hz managerapi.HostedZone) error {
 		return invalid("%v", err)
 	}
 	for _, n := range hz.NS {
-		if _, ok := dns.IsDomainName(dns.Fqdn(canonical(n))); !ok || canonical(n) == "" {
+		if _, ok := dns.IsDomainName(dns.Fqdn(dnsname.Canonical(n))); !ok || dnsname.Canonical(n) == "" {
 			return invalid("nameserver %q is not a domain name", n)
 		}
 	}
@@ -178,7 +174,7 @@ func ValidateContent(apex string, hz managerapi.HostedZone) error {
 // BuildRRs returns the content of zone apex in AXFR order: the SOA, the apex NS
 // records, every record, and the SOA again.
 func BuildRRs(apex string, hz managerapi.HostedZone) ([]dns.RR, error) {
-	apex = canonical(apex)
+	apex = dnsname.Canonical(apex)
 	soa := SOARR(apex, hz.SOA, hz.Serial)
 	out := []dns.RR{soa}
 	out = append(out, nsRRs(apex, hz.NS)...)
@@ -198,7 +194,7 @@ func BuildRRs(apex string, hz managerapi.HostedZone) ([]dns.RR, error) {
 // RRs, and the current SOA last. ok is false when the journal does not hold
 // from, so the caller falls back to AXFR.
 func IXFRRRs(apex string, hz managerapi.HostedZone, from uint32) (rrs []dns.RR, ok bool, err error) {
-	apex = canonical(apex)
+	apex = dnsname.Canonical(apex)
 	current := SOARR(apex, hz.SOA, hz.Serial)
 	if from == hz.Serial {
 		return []dns.RR{current}, true, nil

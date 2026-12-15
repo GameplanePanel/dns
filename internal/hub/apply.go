@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/GameplanePanel/gameplane/dns/internal/crd"
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 	"github.com/GameplanePanel/gameplane/dns/internal/owner"
 )
@@ -307,7 +308,7 @@ func srvDependents(sets []crd.DNSRecordSet, self ownerRef, host string) []srvDep
 // pointsAt reports whether one SRV record has host as a target.
 func pointsAt(rec crd.RecordSpec, host string) bool {
 	for _, v := range rec.Values {
-		if t, ok := srvTarget(v); ok && t == normalizeName(host) {
+		if t, ok := srvTarget(v); ok && t == dnsname.Canonical(host) {
 			return true
 		}
 	}
@@ -339,9 +340,9 @@ func (h *Hub) handoverOwner(sets []crd.DNSRecordSet, self ownerRef, host, record
 // ownAddresses returns the set's own A and AAAA values for host, by type.
 func ownAddresses(rs *crd.DNSRecordSet, host string) map[string][]string {
 	out := map[string][]string{}
-	want := normalizeName(host)
+	want := dnsname.Canonical(host)
 	for _, rec := range rs.Spec.Records {
-		if normalizeName(rec.Name) != want || (rec.Type != recordA && rec.Type != recordAAAA) {
+		if dnsname.Canonical(rec.Name) != want || (rec.Type != recordA && rec.Type != recordAAAA) {
 			continue
 		}
 		out[rec.Type] = append(out[rec.Type], rec.Values...)
@@ -356,7 +357,7 @@ func srvTarget(value string) (string, bool) {
 	if len(f) != 4 {
 		return "", false
 	}
-	t := normalizeName(f[3])
+	t := dnsname.Canonical(f[3])
 	return t, t != ""
 }
 

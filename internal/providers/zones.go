@@ -3,14 +3,15 @@ package providers
 import (
 	"context"
 	"fmt"
-	"strings"
 
-	"github.com/GameplanePanel/gameplane/dns/internal/crd"
-	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/GameplanePanel/gameplane/dns/internal/crd"
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
+	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 )
 
 // Zones opens the Provider of a DNSZone. It reads the zone object through
@@ -39,9 +40,9 @@ func (z *Zones) find(ctx context.Context, zone string) (*crd.DNSZone, error) {
 	if err := z.Zones.List(ctx, &list); err != nil {
 		return nil, fmt.Errorf("list DNSZones: %w", err)
 	}
-	want := canonicalZone(zone)
+	want := dnsname.Canonical(zone)
 	for i := range list.Items {
-		if canonicalZone(list.Items[i].Spec.Zone) == want {
+		if dnsname.Canonical(list.Items[i].Spec.Zone) == want {
 			return &list.Items[i], nil
 		}
 	}
@@ -53,11 +54,6 @@ func (z *Zones) find(ctx context.Context, zone string) (*crd.DNSZone, error) {
 		return nil, fmt.Errorf("get DNSZone %q: %w", zone, err)
 	}
 	return &dz, nil
-}
-
-// canonicalZone lower-cases a domain and drops its trailing dot.
-func canonicalZone(zone string) string {
-	return strings.TrimSuffix(strings.ToLower(zone), ".")
 }
 
 // Open implements Factory.

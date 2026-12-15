@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/GameplanePanel/gameplane/dns/internal/crd"
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
 )
 
 // Route returns the zone a record name belongs to: the zone whose apex is the
@@ -11,17 +12,17 @@ import (
 // "example.com", not "ample.com"). Paused zones still match, because a paused
 // zone is only frozen. It returns nil when no zone matches.
 func Route(name string, zones []crd.DNSZone) *crd.DNSZone {
-	n := normalizeName(name)
+	n := dnsname.Canonical(name)
 	var best *crd.DNSZone
 	for i := range zones {
-		apex := normalizeName(zones[i].Spec.Zone)
+		apex := dnsname.Canonical(zones[i].Spec.Zone)
 		if apex == "" {
 			continue
 		}
 		if n != apex && !strings.HasSuffix(n, "."+apex) {
 			continue
 		}
-		if best == nil || len(apex) > len(normalizeName(best.Spec.Zone)) {
+		if best == nil || len(apex) > len(dnsname.Canonical(best.Spec.Zone)) {
 			best = &zones[i]
 		}
 	}
@@ -34,20 +35,14 @@ func zoneFor(rs *crd.DNSRecordSet, name string, zones []crd.DNSZone) *crd.DNSZon
 	if rs.Spec.Owner.Kind != crd.OwnerKindAdmin {
 		return Route(name, zones)
 	}
-	want := normalizeName(rs.Spec.Zone)
-	for i := range zones {
-		if normalizeName(zones[i].Spec.Zone) == want {
-			return &zones[i]
-		}
-	}
-	return nil
+	return findZone(zones, rs.Spec.Zone)
 }
 
 // findZone returns the zone named apex, or nil.
 func findZone(zones []crd.DNSZone, apex string) *crd.DNSZone {
-	want := normalizeName(apex)
+	want := dnsname.Canonical(apex)
 	for i := range zones {
-		if normalizeName(zones[i].Spec.Zone) == want {
+		if dnsname.Canonical(zones[i].Spec.Zone) == want {
 			return &zones[i]
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 	"github.com/GameplanePanel/gameplane/dns/internal/owner"
 )
@@ -127,10 +128,10 @@ func (a *adapter) Owned(ctx context.Context, zone, cluster string) (managerapi.O
 	index := indexRecords(all)
 	out := managerapi.OwnedResponse{Records: []managerapi.Record{}, Markers: []string{}}
 	for _, marker := range all {
-		if !strings.EqualFold(marker.Type, "TXT") || !strings.HasPrefix(normalizeName(marker.Name), markerPrefix) {
+		if !strings.EqualFold(marker.Type, "TXT") || !strings.HasPrefix(dnsname.Canonical(marker.Name), markerPrefix) {
 			continue
 		}
-		target := strings.TrimPrefix(normalizeName(marker.Name), markerPrefix)
+		target := strings.TrimPrefix(dnsname.Canonical(marker.Name), markerPrefix)
 		for _, v := range marker.Values {
 			m, err := owner.Parse(v)
 			if err != nil || m.Cluster != cluster {
@@ -157,7 +158,7 @@ func (a *adapter) PutRecord(ctx context.Context, zone string, req managerapi.Put
 	if err != nil {
 		return managerapi.PutRecordResponse{}, invalid("ownership marker is malformed")
 	}
-	name := normalizeName(req.Record.Name)
+	name := dnsname.Canonical(req.Record.Name)
 	if name == "" || len(req.Record.Values) == 0 || m.Type != strings.ToUpper(req.Record.Type) {
 		return managerapi.PutRecordResponse{}, invalid("record and marker do not match")
 	}
@@ -213,7 +214,7 @@ func (a *adapter) DeleteRecord(ctx context.Context, zone string, req managerapi.
 	if _, err := owner.Parse(req.Marker); err != nil {
 		return invalid("ownership marker is malformed")
 	}
-	name := normalizeName(req.Name)
+	name := dnsname.Canonical(req.Name)
 	recType := strings.ToUpper(req.Type)
 	p, err := a.openZone(ctx, zone)
 	if err != nil {
@@ -295,14 +296,8 @@ func notOwned(msg string) error {
 	return &managerapi.Error{Code: managerapi.CodeNotOwned, Message: msg}
 }
 
-// normalizeName lower-cases a name and drops a trailing dot, so names compare
-// the same way DNS does.
-func normalizeName(name string) string {
-	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
-}
-
 func setKey(name, recordType string) string {
-	return normalizeName(name) + " " + strings.ToUpper(recordType)
+	return dnsname.Canonical(name) + " " + strings.ToUpper(recordType)
 }
 
 func indexRecords(all []managerapi.Record) map[string]managerapi.Record {
@@ -321,4 +316,11 @@ func parseType(value string) (string, bool) {
 		return "", false
 	}
 	return m.Type, true
+}
+
+// CredentialsError is the credentials_rejected error a provider returns when
+// the credentials Secret is incomplete or unusable. msg names keys, never
+// their values.
+func CredentialsError(msg string) error {
+	return &managerapi.Error{Code: managerapi.CodeCredentialsRejected, Message: msg}
 }

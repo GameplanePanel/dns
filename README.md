@@ -14,8 +14,8 @@ Managers speak an mTLS HTTP/JSON protocol to the hub. Ownership of each record s
 recorded in a marker TXT record so that a manager only changes records that Gameplane
 created.
 
-The implementation is in progress. The full contract (protocol, ownership marker,
-zone manager, adding a provider) is in [`specs.md`](specs.md).
+How it behaves today (protocol, ownership marker, zone manager, adding a
+provider) is in [`specs.md`](specs.md).
 
 ## Building and testing
 

@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/GameplanePanel/gameplane/dns/internal/crd"
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
 )
 
 // SetupWithManager registers the record set and zone controllers and the
@@ -60,7 +61,7 @@ func (h *Hub) mapZoneToSets(ctx context.Context, obj client.Object) []reconcile.
 	if !ok {
 		return nil
 	}
-	apex := normalizeName(z.Spec.Zone)
+	apex := dnsname.Canonical(z.Spec.Zone)
 	sets, err := h.listSets(ctx)
 	if err != nil {
 		log.FromContext(ctx).Error(err, "list record sets for zone event")
@@ -76,17 +77,17 @@ func (h *Hub) mapZoneToSets(ctx context.Context, obj client.Object) []reconcile.
 }
 
 func touchesZone(rs *crd.DNSRecordSet, apex string) bool {
-	if normalizeName(rs.Spec.Zone) == apex {
+	if dnsname.Canonical(rs.Spec.Zone) == apex {
 		return true
 	}
 	for _, rec := range rs.Spec.Records {
-		n := normalizeName(rec.Name)
+		n := dnsname.Canonical(rec.Name)
 		if n == apex || strings.HasSuffix(n, "."+apex) {
 			return true
 		}
 	}
 	for _, st := range rs.Status.Records {
-		if normalizeName(st.Zone) == apex {
+		if dnsname.Canonical(st.Zone) == apex {
 			return true
 		}
 	}

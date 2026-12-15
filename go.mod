@@ -2,6 +2,8 @@ module github.com/GameplanePanel/gameplane/dns
 
 go 1.27.4
 
+toolchain go1.27.5
+
 require (
 	github.com/libdns/cloudflare v0.2.2
 	github.com/libdns/libdns v1.1.1

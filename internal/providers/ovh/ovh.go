@@ -8,16 +8,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
-	"github.com/GameplanePanel/gameplane/dns/internal/providers"
 	"github.com/libdns/libdns"
 	libovh "github.com/libdns/ovh"
 	goovh "github.com/ovh/go-ovh/ovh"
+
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
+	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
+	"github.com/GameplanePanel/gameplane/dns/internal/providers"
+	"github.com/GameplanePanel/gameplane/dns/internal/providers/rrset"
 )
 
 // Keys of the credentials Secret. endpoint is an OVH endpoint name such as
@@ -74,7 +76,7 @@ func New(origin string, creds map[string][]byte) (*Client, error) {
 // the endpoint's API address; tests use it to point the library at an httptest
 // server. The endpoint name is still validated.
 func newClient(origin string, creds map[string][]byte, baseURL string) (*Client, error) {
-	origin = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(origin)), ".")
+	origin = dnsname.Canonical(origin)
 	if origin == "" {
 		return nil, errors.New("ovh: zone origin is empty")
 	}
@@ -96,7 +98,7 @@ func newClient(origin string, creds map[string][]byte, baseURL string) (*Client,
 		missing = append(missing, KeyConsumerKey)
 	}
 	if len(missing) > 0 {
-		return nil, credentialsError("credentials secret has missing or invalid keys: " + strings.Join(missing, ", "))
+		return nil, providers.CredentialsError("credentials secret has missing or invalid keys: " + strings.Join(missing, ", "))
 	}
 	if baseURL != "" {
 		endpoint = baseURL
@@ -129,32 +131,7 @@ func (c *Client) GetRecords(ctx context.Context) ([]managerapi.Record, error) {
 	if err != nil {
 		return nil, c.apiError(ctx, err)
 	}
-	type setID struct{ name, typ string }
-	var order []setID
-	sets := map[setID]*managerapi.Record{}
-	for _, rec := range recs {
-		rr := rec.RR()
-		id := setID{
-			name: strings.TrimSuffix(strings.ToLower(libdns.AbsoluteName(rr.Name, c.origin)), "."),
-			typ:  strings.ToUpper(rr.Type),
-		}
-		set, ok := sets[id]
-		if !ok {
-			ttl, err := ttlSeconds(rr.TTL)
-			if err != nil {
-				return nil, err
-			}
-			set = &managerapi.Record{Name: id.name, Type: id.typ, TTL: ttl}
-			sets[id] = set
-			order = append(order, id)
-		}
-		set.Values = append(set.Values, normalizeValue(id.typ, rr.Data))
-	}
-	out := make([]managerapi.Record, 0, len(order))
-	for _, id := range order {
-		out = append(out, *sets[id])
-	}
-	return out, nil
+	return rrset.Group(recs, c.origin, normalizeValue)
 }
 
 // PutRecords implements providers.Provider: each named set is replaced by the
@@ -280,15 +257,8 @@ func normalizeValue(typ, data string) string {
 // zoneURL is the API path of the zone.
 func zoneURL(origin string) string { return "/domain/zone/" + origin }
 
-// ttlSeconds converts a libdns TTL to whole seconds for the wire type, refusing
-// values that do not fit in an int32 (gosec G115).
-func ttlSeconds(d time.Duration) (int, error) {
-	s := int64(d / time.Second)
-	if s < 0 || s > math.MaxInt32 {
-		return 0, fmt.Errorf("ovh: record TTL %d seconds is out of range", s)
-	}
-	return int(s), nil
-}
+// ttlSeconds converts a libdns TTL to whole seconds (see rrset.TTLSeconds).
+var ttlSeconds = rrset.TTLSeconds
 
 // classify maps library and API errors to protocol codes. Messages never include
 // the keys or the provider's error text; the library's detail stays out of the
@@ -318,8 +288,4 @@ func classify(err error) error {
 		return &managerapi.Error{Code: managerapi.CodeProviderError, Message: fmt.Sprintf("the OVH API returned HTTP status %d", apiErr.Code)}
 	}
 	return &managerapi.Error{Code: managerapi.CodeProviderError, Message: "request to the OVH API failed"}
-}
-
-func credentialsError(msg string) error {
-	return &managerapi.Error{Code: managerapi.CodeCredentialsRejected, Message: msg}
 }
