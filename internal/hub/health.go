@@ -178,11 +178,15 @@ func (h *Hub) recoverManager(ctx context.Context, name string) error {
 // zone manager serves nothing after a restart until the hub sends the zone.
 // Without a remembered content the zone is synced from scratch.
 func (h *Hub) resendHosted(ctx context.Context, apex string) error {
-	memo, known := h.getMemo(apex)
-	if !known {
+	if _, known := h.getMemo(apex); !known {
 		_, err := h.syncHosted(ctx, apex, false)
 		return err
 	}
+	// The memo is read again under the zone lock, so a sync that ran in
+	// between is not undone by resending older content.
+	unlock := h.lockZone(apex)
+	defer unlock()
+	memo, _ := h.getMemo(apex)
 	zones, err := h.listZones(ctx)
 	if err != nil {
 		return err
@@ -195,8 +199,6 @@ func (h *Hub) resendHosted(ctx context.Context, apex string) error {
 	if err != nil {
 		return err
 	}
-	unlock := h.lockZone(apex)
-	defer unlock()
 	if _, err := m.PutHosted(ctx, apex, memo.last); err != nil {
 		h.noteFailure(apex, err)
 		return fmt.Errorf("resend hosted zone %s: %w", apex, err)

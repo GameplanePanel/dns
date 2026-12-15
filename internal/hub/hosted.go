@@ -180,7 +180,26 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 	if known && int64(memo.last.Serial) > prevSerial {
 		prevSerial, prevJournal = int64(memo.last.Serial), memo.journal
 	}
+	saveStatus := func(serial int64, journal []crd.JournalEntry) error {
+		now := metav1.NewTime(h.now())
+		owned := countInt32(len(recs))
+		return h.patchZoneStatus(ctx, z.Name, func(s *crd.DNSZoneStatus) {
+			s.Serial = serial
+			s.Journal = journal
+			s.OwnedRecords = owned
+			s.LastSyncTime = &now
+			s.State = crd.Connected
+			s.Message = ""
+		})
+	}
 	if known && prevSerial != 0 && contentEqual(memo.last, content) {
+		// The zone manager already holds this content. A status that is
+		// behind it (its earlier write failed) is written again.
+		if z.Status.Serial < int64(memo.last.Serial) {
+			if err := saveStatus(int64(memo.last.Serial), memo.journal); err != nil {
+				return statuses, err
+			}
+		}
 		if err := h.writeHostedStatuses(ctx, apex, statuses); err != nil {
 			return nil, err
 		}
@@ -219,23 +238,16 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 		return nil, fmt.Errorf("hosted zone %s: manager stored serial %d, want %d", apex, resp.Serial, content.Serial)
 	}
 	h.noteSuccess(apex)
+	// Remember the content as soon as the zone manager holds it, before the
+	// status write: if that write fails, the next sync still builds on this
+	// serial (a changed content gets a higher one, and the same content
+	// writes the status again), so no serial is ever reused.
+	h.setMemo(apex, hostedMemo{last: content, journal: journal})
 
-	now := metav1.NewTime(h.now())
-	owned := countInt32(len(recs))
-	if err := h.patchZoneStatus(ctx, z.Name, func(s *crd.DNSZoneStatus) {
-		s.Serial = serial
-		s.Journal = journal
-		s.OwnedRecords = owned
-		s.LastSyncTime = &now
-		s.State = crd.Connected
-		s.Message = ""
-	}); err != nil {
+	if err := saveStatus(serial, journal); err != nil {
 		return statuses, err
 	}
-	// Remember the content only once its serial and journal are saved. If the
-	// status write fails, the next sync sends the same content with the same
-	// serial again, which the zone manager accepts as no change.
-	h.setMemo(apex, hostedMemo{last: content, journal: journal})
+	now := metav1.NewTime(h.now())
 	for k := range statuses {
 		for i := range statuses[k] {
 			if statuses[k][i].State == crd.RecordStatePublished {
