@@ -20,10 +20,10 @@ import (
 //     credentials_rejected answer therefore always load the Secret again; a
 //     Secret edited in place is picked up within ProviderTTL.
 //   - The records the provider returns are reused for ReadTTL by the read
-//     calls (Records, Owned). Every write through the provider drops them,
-//     and the adapter reads fresh records before every write it checks
-//     ownership for (PutRecord, DeleteRecord), so a stale read never decides
-//     a write.
+//     calls (Records, Owned). Every write drops them, and the adapter reads
+//     fresh records before every write it checks ownership for (PutRecord,
+//     DeleteRecord), so cached records never decide what is written. Answers
+//     to the hub's read calls may be up to ReadTTL old.
 type Cache struct {
 	ProviderTTL time.Duration
 	ReadTTL     time.Duration
@@ -65,7 +65,12 @@ func (c *Cache) provider(zone string, key openKey) (Provider, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[zone]
-	if !ok || e.key != key || c.now().Sub(e.opened) >= c.ProviderTTL {
+	if !ok {
+		return nil, false
+	}
+	if e.key != key || c.now().Sub(e.opened) >= c.ProviderTTL {
+		// Out of date: drop it so the old provider and records are freed.
+		delete(c.entries, zone)
 		return nil, false
 	}
 	return e.p, true
@@ -100,8 +105,11 @@ func (c *Cache) cachedRecords(zone string, cp *cachedProvider) ([]managerapi.Rec
 	if !ok || e.p != cp {
 		return nil, 0, false
 	}
-	if e.records != nil && c.now().Sub(e.readAt) < c.ReadTTL {
-		return e.records, e.gen, true
+	if e.records != nil {
+		if c.now().Sub(e.readAt) < c.ReadTTL {
+			return e.records, e.gen, true
+		}
+		e.records = nil
 	}
 	return nil, e.gen, false
 }
@@ -119,11 +127,13 @@ func (c *Cache) keepRecords(zone string, cp *cachedProvider, gen uint64, records
 	e.readAt = c.now()
 }
 
-// dropRecords forgets the records of zone after a write by cp.
-func (c *Cache) dropRecords(zone string, cp *cachedProvider) {
+// dropRecords forgets the records of zone after a write. A write through a
+// provider that is no longer cached still changes the zone, so it drops the
+// records of whichever entry the zone has now.
+func (c *Cache) dropRecords(zone string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if e, ok := c.entries[zone]; ok && e.p == cp {
+	if e, ok := c.entries[zone]; ok {
 		e.records = nil
 		e.gen++
 	}
@@ -165,7 +175,7 @@ func (p *cachedProvider) GetRecordsFresh(ctx context.Context) ([]managerapi.Reco
 
 // PutRecords implements Provider and drops the cached records.
 func (p *cachedProvider) PutRecords(ctx context.Context, records []managerapi.Record) error {
-	defer p.cache.dropRecords(p.zone, p)
+	defer p.cache.dropRecords(p.zone)
 	err := p.Provider.PutRecords(ctx, records)
 	p.check(err)
 	return err
@@ -173,7 +183,7 @@ func (p *cachedProvider) PutRecords(ctx context.Context, records []managerapi.Re
 
 // DeleteRecords implements Provider and drops the cached records.
 func (p *cachedProvider) DeleteRecords(ctx context.Context, records []managerapi.Record) error {
-	defer p.cache.dropRecords(p.zone, p)
+	defer p.cache.dropRecords(p.zone)
 	err := p.Provider.DeleteRecords(ctx, records)
 	p.check(err)
 	return err

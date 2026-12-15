@@ -204,3 +204,87 @@ func assertCode(t *testing.T, err error, want string) {
 		t.Fatalf("error %v has code %q, want %q", err, got, want)
 	}
 }
+
+func cacheAt(clock *time.Time) *Cache {
+	return &Cache{ProviderTTL: time.Minute, ReadTTL: 5 * time.Second, Now: func() time.Time { return *clock }}
+}
+
+var someRecords = []managerapi.Record{{Name: "play.example.com", Type: "A", TTL: 300, Values: []string{"192.0.2.1"}}}
+
+// A read that began before a write is not cached: it may miss the write.
+func TestCacheDropsAReadThatRacedAWrite(t *testing.T) {
+	clock := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	c := cacheAt(&clock)
+	cp := c.store("example.com", openKey{generation: 1}, newMem()).(*cachedProvider)
+
+	_, gen, _ := c.cachedRecords("example.com", cp)
+	c.dropRecords("example.com") // a write lands while the read is in flight
+	c.keepRecords("example.com", cp, gen, someRecords)
+	if _, _, ok := c.cachedRecords("example.com", cp); ok {
+		t.Fatal("a read that started before a write was cached")
+	}
+
+	_, gen, _ = c.cachedRecords("example.com", cp)
+	c.keepRecords("example.com", cp, gen, someRecords)
+	if _, _, ok := c.cachedRecords("example.com", cp); !ok {
+		t.Fatal("a read with no write in between was not cached")
+	}
+}
+
+// A write through a provider that was replaced in the cache still drops the
+// records cached by its successor: both write the same zone.
+func TestCacheWriteThroughOldProviderDropsRecords(t *testing.T) {
+	clock := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	c := cacheAt(&clock)
+	old := c.store("example.com", openKey{generation: 1}, newMem()).(*cachedProvider)
+	cur := c.store("example.com", openKey{generation: 2}, newMem()).(*cachedProvider)
+	_, gen, _ := c.cachedRecords("example.com", cur)
+	c.keepRecords("example.com", cur, gen, someRecords)
+
+	if err := old.PutRecords(t.Context(), someRecords); err != nil {
+		t.Fatalf("PutRecords: %v", err)
+	}
+	if _, _, ok := c.cachedRecords("example.com", cur); ok {
+		t.Fatal("records survived a write through the replaced provider")
+	}
+}
+
+// An entry built from another key, or past ProviderTTL, is removed, not kept.
+func TestCacheRemovesOutdatedEntries(t *testing.T) {
+	clock := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	c := cacheAt(&clock)
+	key := openKey{generation: 1, secretRef: "creds"}
+	c.store("example.com", key, newMem())
+
+	if _, ok := c.provider("example.com", openKey{generation: 1, secretRef: "other"}); ok {
+		t.Fatal("provider reused after the Secret name changed")
+	}
+	if _, ok := c.entries["example.com"]; ok {
+		t.Fatal("entry built from another Secret was kept")
+	}
+
+	c.store("example.com", key, newMem())
+	clock = clock.Add(time.Minute)
+	if _, ok := c.provider("example.com", key); ok {
+		t.Fatal("provider reused past ProviderTTL")
+	}
+	if _, ok := c.entries["example.com"]; ok {
+		t.Fatal("expired entry was kept")
+	}
+}
+
+// Removing a zone's credentials forgets its cached provider.
+func TestDeleteCredentialsEvictsCachedProvider(t *testing.T) {
+	f := newCredFixture(t, removingZone(), labelledSecret())
+	zones := f.zones()
+	clock := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	zones.Cache = cacheAt(&clock)
+	zones.Cache.store("example.com", openKey{}, newMem())
+
+	if err := zones.DeleteCredentials(t.Context(), "example.com"); err != nil {
+		t.Fatalf("DeleteCredentials: %v", err)
+	}
+	if _, ok := zones.Cache.entries["example.com"]; ok {
+		t.Fatal("cached provider kept after its credentials were deleted")
+	}
+}
