@@ -46,6 +46,11 @@ const (
 // Secret) never lose their Secret.
 const DeleteCredentialsAnnotation = "gameplane.local/dns-delete-credentials"
 
+// TestAnnotation, when changed on a DNSZone, makes the hub run the zone's
+// write test again (contracts/crds.md). The provider managers also load the
+// zone's credentials again when it changes.
+const TestAnnotation = "gameplane.local/dns-test"
+
 // WithdrawFinalizer is added by the hub to every DNSRecordSet so that its
 // records are withdrawn before the object disappears (FR-005).
 const WithdrawFinalizer = "gameplane.local/dns-withdraw"

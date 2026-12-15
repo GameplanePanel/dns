@@ -167,7 +167,7 @@ func (a *adapter) PutRecord(ctx context.Context, zone string, req managerapi.Put
 	if err != nil {
 		return managerapi.PutRecordResponse{}, err
 	}
-	all, err := p.GetRecords(ctx)
+	all, err := freshRecords(ctx, p)
 	if err != nil {
 		return managerapi.PutRecordResponse{}, a.protocolError("read records", err)
 	}
@@ -220,7 +220,7 @@ func (a *adapter) DeleteRecord(ctx context.Context, zone string, req managerapi.
 	if err != nil {
 		return err
 	}
-	all, err := p.GetRecords(ctx)
+	all, err := freshRecords(ctx, p)
 	if err != nil {
 		return a.protocolError("read records", err)
 	}
@@ -323,4 +323,13 @@ func parseType(value string) (string, bool) {
 // their values.
 func CredentialsError(msg string) error {
 	return &managerapi.Error{Code: managerapi.CodeCredentialsRejected, Message: msg}
+}
+
+// freshRecords reads the records of p from the provider, skipping a read
+// cache: a write that checks ownership never decides on a cached list.
+func freshRecords(ctx context.Context, p Provider) ([]managerapi.Record, error) {
+	if f, ok := p.(freshReader); ok {
+		return f.GetRecordsFresh(ctx)
+	}
+	return p.GetRecords(ctx)
 }
