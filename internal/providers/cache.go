@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	"github.com/GameplanePanel/gameplane/dns/internal/crd"
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 )
@@ -15,8 +17,9 @@ import (
 // zone from the provider.
 //
 //   - The provider of a zone is reused for ProviderTTL, as long as the
-//     DNSZone's spec generation, credentials Secret name and test annotation
-//     are unchanged. A zone test (a changed crd.TestAnnotation) and any
+//     DNSZone object (its UID: a zone deleted and created again is a new
+//     object), its spec generation, credentials Secret name and test
+//     annotation are unchanged. A zone test (a changed crd.TestAnnotation) and any
 //     credentials_rejected answer therefore always load the Secret again; a
 //     Secret edited in place is picked up within ProviderTTL.
 //   - The records the provider returns are reused for ReadTTL by the read
@@ -24,6 +27,8 @@ import (
 //     fresh records before every write it checks ownership for (PutRecord,
 //     DeleteRecord), so cached records never decide what is written. Answers
 //     to the hub's read calls may be up to ReadTTL old.
+//   - Entries past ProviderTTL are removed whenever a provider is stored, so
+//     zones that are no longer used do not keep theirs.
 type Cache struct {
 	ProviderTTL time.Duration
 	ReadTTL     time.Duration
@@ -32,9 +37,12 @@ type Cache struct {
 
 	mu      sync.Mutex
 	entries map[string]*cacheEntry
-	// evictions counts the evictions of each zone, so that a provider built
-	// before an eviction is not cached after it (see epoch and store).
-	evictions map[string]uint64
+	// evictions counts the evictions of every zone, so that a provider built
+	// before an eviction is not cached after it (see epoch and store). One
+	// counter for the whole cache keeps no state per zone; an eviction only
+	// leaves the opens in flight at that moment uncached, which costs each of
+	// them one more Secret read on its next call.
+	evictions uint64
 }
 
 // cacheEntry is the cached provider of one zone and its last record list.
@@ -50,10 +58,11 @@ type cacheEntry struct {
 
 // openKey is what a cached provider was built from.
 type openKey struct {
+	uid        types.UID
 	generation int64
 	secretRef  string
 	test       string
-	// evictions is the zone's eviction count when the open began.
+	// evictions is the cache's eviction count when the open began.
 	evictions uint64
 }
 
@@ -65,7 +74,9 @@ func (c *Cache) now() time.Time {
 }
 
 // provider returns the cached provider of zone when it was built from key and
-// is younger than ProviderTTL.
+// is younger than ProviderTTL. The eviction count is not compared: it only
+// guards store (see Cache.evictions), and an eviction of another zone must not
+// drop this one's provider; an eviction of zone itself already removed it.
 func (c *Cache) provider(zone string, key openKey) (Provider, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -73,6 +84,7 @@ func (c *Cache) provider(zone string, key openKey) (Provider, bool) {
 	if !ok {
 		return nil, false
 	}
+	key.evictions = e.key.evictions
 	if e.key != key || c.now().Sub(e.opened) >= c.ProviderTTL {
 		// Out of date: drop it so the old provider and records are freed.
 		delete(c.entries, zone)
@@ -84,19 +96,20 @@ func (c *Cache) provider(zone string, key openKey) (Provider, bool) {
 // store caches p as the provider of zone, built from key, and returns the
 // caching wrapper to use.
 //
-// When zone was evicted since key.evictions was read, p was built from
-// credentials that may have been rejected meanwhile: it is returned uncached,
-// so it serves only the call that built it and the next call reads the Secret
+// When a zone was evicted since key.evictions was read, p may have been built
+// from credentials that were rejected meanwhile: it is returned uncached, so
+// it serves only the call that built it and the next call reads the Secret
 // again.
 func (c *Cache) store(zone string, key openKey, p Provider) Provider {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.evictions[zone] != key.evictions {
+	if c.evictions != key.evictions {
 		return p
 	}
 	if c.entries == nil {
 		c.entries = map[string]*cacheEntry{}
 	}
+	c.sweep()
 	cp := &cachedProvider{Provider: p, cache: c, zone: zone}
 	c.entries[zone] = &cacheEntry{key: key, opened: c.now(), p: cp}
 	return cp
@@ -107,17 +120,25 @@ func (c *Cache) evict(zone string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.entries, zone)
-	if c.evictions == nil {
-		c.evictions = map[string]uint64{}
-	}
-	c.evictions[zone]++
+	c.evictions++
 }
 
-// epoch returns the eviction count of zone, for openKey.evictions.
-func (c *Cache) epoch(zone string) uint64 {
+// epoch returns the eviction count to put in openKey.evictions for an open
+// of zone. The count is shared by all zones (see Cache.evictions).
+func (c *Cache) epoch(_ string) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.evictions[zone]
+	return c.evictions
+}
+
+// sweep removes the entries past ProviderTTL. c.mu must be held.
+func (c *Cache) sweep() {
+	now := c.now()
+	for zone, e := range c.entries {
+		if now.Sub(e.opened) >= c.ProviderTTL {
+			delete(c.entries, zone)
+		}
+	}
 }
 
 // cachedRecords returns the records of zone read less than ReadTTL ago by
@@ -235,6 +256,7 @@ func cloneRecords(recs []managerapi.Record) []managerapi.Record {
 // openKeyOf returns what a provider for dz is built from.
 func openKeyOf(dz *crd.DNSZone) openKey {
 	return openKey{
+		uid:        dz.UID,
 		generation: dz.Generation,
 		secretRef:  dz.Spec.CredentialsSecretRef,
 		test:       dz.Annotations[crd.TestAnnotation],

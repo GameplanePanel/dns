@@ -22,6 +22,9 @@ type managerHealth struct {
 	unreachable  bool
 	// instance is the process identifier the manager last reported.
 	instance string
+	// recovering is set while a recovery (see recoverManager) is owed: it
+	// stays set when the recovery fails, so the next answer retries it.
+	recovering bool
 }
 
 func (h *Hub) healthOf(name string) *managerHealth {
@@ -42,6 +45,7 @@ func (h *Hub) healthOf(name string) *managerHealth {
 // sent again, and the record sets that are not Published are requeued. The
 // same recovery runs when a manager reports a new process instance, so a
 // restart shorter than the grace period still gets its hosted content back.
+// A recovery that fails runs again on every later answer until it succeeds.
 func (h *Hub) CheckHealth(ctx context.Context) error {
 	var errs []error
 	for name, r := range h.pollHealth(ctx) {
@@ -58,8 +62,13 @@ func (h *Hub) CheckHealth(ctx context.Context) error {
 			st.failingSince = time.Time{}
 			st.unreachable = false
 			if wasDown || restarted {
+				st.recovering = true
+			}
+			if st.recovering {
 				if rerr := h.recoverManager(ctx, name); rerr != nil {
 					errs = append(errs, rerr)
+				} else {
+					st.recovering = false
 				}
 			}
 			continue
@@ -146,12 +155,15 @@ func (h *Hub) markManagerZones(ctx context.Context, name string, since time.Time
 	return nil
 }
 
-// recoverManager restores the zones of a manager that answers again.
+// recoverManager restores the zones of a manager that answers again. A zone
+// that fails does not stop the others: every zone is tried, the record sets
+// are requeued, and the failures are returned together.
 func (h *Hub) recoverManager(ctx context.Context, name string) error {
 	zones, err := h.listZones(ctx)
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for i := range zones {
 		z := &zones[i]
 		if managerKey(z) != name {
@@ -162,16 +174,17 @@ func (h *Hub) recoverManager(ctx context.Context, name string) error {
 				s.State = crd.Connected
 				s.Message = ""
 			}); err != nil {
-				return err
+				errs = append(errs, err)
 			}
 		}
 		if name == zoneManagerKey && z.Spec.Kind == crd.ZoneKindHosted {
 			if err := h.resendHosted(ctx, z.Spec.Zone); err != nil {
-				return err
+				errs = append(errs, err)
 			}
 		}
 	}
-	return h.requeueUnsettled(ctx)
+	errs = append(errs, h.requeueUnsettled(ctx))
+	return errors.Join(errs...)
 }
 
 // resendHosted sends the last content again with the same serial, because the

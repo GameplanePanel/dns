@@ -25,8 +25,11 @@ const testAnnotation = crd.TestAnnotation
 // zoneRecheckAfter is how soon a zone whose check failed is tried again.
 var zoneRecheckAfter = ctrl.Result{RequeueAfter: notPublishedRequeue}
 
-// checkKey identifies the spec and test request a zone was last checked for.
+// checkKey identifies the zone object, spec and test request a zone was last
+// checked for. The UID tells a zone deleted and created again (generation 1
+// again) apart from the one checked before.
 type checkKey struct {
+	uid        types.UID
 	generation int64
 	annotation string
 }
@@ -38,6 +41,7 @@ func (h *Hub) ReconcileZone(ctx context.Context, name string) (ctrl.Result, erro
 	var z crd.DNSZone
 	if err := h.c.Get(ctx, types.NamespacedName{Name: name}, &z); err != nil {
 		if apierrors.IsNotFound(err) {
+			h.forgetCheck(name)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, fmt.Errorf("get dns zone %s: %w", name, err)
@@ -66,7 +70,7 @@ func (h *Hub) ReconcileZone(ctx context.Context, name string) (ctrl.Result, erro
 		})
 	}
 
-	want := checkKey{generation: z.Generation, annotation: z.Annotations[testAnnotation]}
+	want := checkKeyOf(&z)
 	h.mu.Lock()
 	prev, seen := h.checked[name]
 	h.mu.Unlock()
@@ -106,7 +110,7 @@ func (h *Hub) checkZone(ctx context.Context, z *crd.DNSZone, m managerapi.Manage
 	// requeue below, so a zone recovers once its credentials are fixed.
 	if cerr == nil {
 		h.mu.Lock()
-		h.checked[name] = checkKey{generation: z.Generation, annotation: z.Annotations[testAnnotation]}
+		h.checked[name] = checkKeyOf(z)
 		h.mu.Unlock()
 		h.noteSuccess(z.Spec.Zone)
 	} else {
@@ -132,6 +136,18 @@ func (h *Hub) checkZone(ctx context.Context, z *crd.DNSZone, m managerapi.Manage
 		return zoneRecheckAfter, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// checkKeyOf returns the check key of z.
+func checkKeyOf(z *crd.DNSZone) checkKey {
+	return checkKey{uid: z.UID, generation: z.Generation, annotation: z.Annotations[testAnnotation]}
+}
+
+// forgetCheck drops the remembered check of a zone that is gone.
+func (h *Hub) forgetCheck(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.checked, name)
 }
 
 // zoneStateFor maps a CheckZone outcome to DNSZone.status.state and a message.
@@ -179,6 +195,7 @@ func (h *Hub) finalizeZone(ctx context.Context, z *crd.DNSZone) error {
 	if err := h.c.Patch(ctx, z, client.MergeFrom(orig)); err != nil {
 		return fmt.Errorf("remove finalizer from dns zone %s: %w", z.Name, err)
 	}
+	h.forgetCheck(z.Name)
 	return nil
 }
 
