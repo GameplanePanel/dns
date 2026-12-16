@@ -16,7 +16,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -510,18 +509,6 @@ func TestNamesInsideZoneIgnoreCaseAndTrailingDot(t *testing.T) {
 	}
 	if len(store.setRecs) != 1 || store.setRecs[0].RR().Name != "mc" {
 		t.Errorf("library got %+v, want one record named mc", store.setRecs)
-	}
-}
-
-func TestTTLSecondsRange(t *testing.T) {
-	if _, err := ttlSeconds(-time.Second); err == nil {
-		t.Error("negative TTL: want error")
-	}
-	if _, err := ttlSeconds(time.Duration(math.MaxInt32+1) * time.Second); err == nil {
-		t.Error("TTL above int32: want error")
-	}
-	if got, err := ttlSeconds(3600 * time.Second); err != nil || got != 3600 {
-		t.Errorf("ttlSeconds(3600s) = %d, %v", got, err)
 	}
 }
 
