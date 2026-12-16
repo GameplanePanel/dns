@@ -77,6 +77,7 @@ func (z *Zones) Open(ctx context.Context, zone string) (Provider, error) {
 	}
 	cacheKey, key := dnsname.Canonical(zone), openKeyOf(dz)
 	if z.Cache != nil {
+		key.evictions = z.Cache.epoch(cacheKey)
 		if p, ok := z.Cache.provider(cacheKey, key); ok {
 			return p, nil
 		}
