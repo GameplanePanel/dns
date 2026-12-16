@@ -74,7 +74,9 @@ func (c *Cache) now() time.Time {
 }
 
 // provider returns the cached provider of zone when it was built from key and
-// is younger than ProviderTTL.
+// is younger than ProviderTTL. The eviction count is not compared: it only
+// guards store (see Cache.evictions), and an eviction of another zone must not
+// drop this one's provider; an eviction of zone itself already removed it.
 func (c *Cache) provider(zone string, key openKey) (Provider, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -82,6 +84,7 @@ func (c *Cache) provider(zone string, key openKey) (Provider, bool) {
 	if !ok {
 		return nil, false
 	}
+	key.evictions = e.key.evictions
 	if e.key != key || c.now().Sub(e.opened) >= c.ProviderTTL {
 		// Out of date: drop it so the old provider and records are freed.
 		delete(c.entries, zone)

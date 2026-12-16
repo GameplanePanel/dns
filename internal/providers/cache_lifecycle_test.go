@@ -58,3 +58,17 @@ func TestCacheEvictionsKeepNoStatePerZone(t *testing.T) {
 		t.Fatalf("eviction count = %d, want 3", c.evictions)
 	}
 }
+
+// An eviction of one zone leaves the providers of the other zones cached.
+func TestCacheEvictionOfOneZoneKeepsOthers(t *testing.T) {
+	clock := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	c := cacheAt(&clock)
+	key := openKey{generation: 1, secretRef: "creds", evictions: c.epoch("b.example.com")}
+	c.store("b.example.com", key, newMem())
+
+	c.evict("a.example.com")
+	key.evictions = c.epoch("b.example.com") // what the next Open of b looks up with
+	if _, ok := c.provider("b.example.com", key); !ok {
+		t.Fatal("eviction of another zone dropped this zone's provider")
+	}
+}

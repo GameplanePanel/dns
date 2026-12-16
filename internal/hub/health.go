@@ -155,12 +155,15 @@ func (h *Hub) markManagerZones(ctx context.Context, name string, since time.Time
 	return nil
 }
 
-// recoverManager restores the zones of a manager that answers again.
+// recoverManager restores the zones of a manager that answers again. A zone
+// that fails does not stop the others: every zone is tried, the record sets
+// are requeued, and the failures are returned together.
 func (h *Hub) recoverManager(ctx context.Context, name string) error {
 	zones, err := h.listZones(ctx)
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for i := range zones {
 		z := &zones[i]
 		if managerKey(z) != name {
@@ -171,16 +174,17 @@ func (h *Hub) recoverManager(ctx context.Context, name string) error {
 				s.State = crd.Connected
 				s.Message = ""
 			}); err != nil {
-				return err
+				errs = append(errs, err)
 			}
 		}
 		if name == zoneManagerKey && z.Spec.Kind == crd.ZoneKindHosted {
 			if err := h.resendHosted(ctx, z.Spec.Zone); err != nil {
-				return err
+				errs = append(errs, err)
 			}
 		}
 	}
-	return h.requeueUnsettled(ctx)
+	errs = append(errs, h.requeueUnsettled(ctx))
+	return errors.Join(errs...)
 }
 
 // resendHosted sends the last content again with the same serial, because the
