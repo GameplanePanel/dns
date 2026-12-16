@@ -257,9 +257,6 @@ func normalizeValue(typ, data string) string {
 // zoneURL is the API path of the zone.
 func zoneURL(origin string) string { return "/domain/zone/" + origin }
 
-// ttlSeconds converts a libdns TTL to whole seconds (see rrset.TTLSeconds).
-var ttlSeconds = rrset.TTLSeconds
-
 // classify maps library and API errors to protocol codes. Messages never include
 // the keys or the provider's error text; the library's detail stays out of the
 // response. A 404 maps to zone_not_found, so it is only correct for a request
