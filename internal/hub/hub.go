@@ -35,6 +35,8 @@ const (
 	notPublishedRequeue = time.Minute
 	healthGrace         = 2 * time.Minute
 	healthInterval      = 30 * time.Second
+	// healthCallTimeout bounds one health call, well inside healthInterval.
+	healthCallTimeout = 10 * time.Second
 )
 
 // Options configures a Hub.

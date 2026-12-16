@@ -32,11 +32,15 @@ func (h *Hub) setMemo(apex string, m hostedMemo) {
 	h.hosted[apex] = m
 }
 
-// hostedMemo is the last zone content the hub sent to the zone manager. The
-// hub keeps it in memory: after a restart the first sync sends content with a
-// new serial and resets the journal, so IXFR falls back to AXFR.
+// hostedMemo is the last zone content the hub sent to the zone manager, and
+// the journal it saved with it. The hub keeps it in memory: after a restart the
+// first sync sends content with a new serial and resets the journal, so IXFR
+// falls back to AXFR. While the hub runs, the memo is never older than the
+// zone status it wrote, and it is newer than a status read from a cache that
+// has not seen that write yet.
 type hostedMemo struct {
-	last managerapi.HostedZone
+	last    managerapi.HostedZone
+	journal []crd.JournalEntry
 }
 
 // buildHosted returns the records a hosted zone serves and the per-record
@@ -128,6 +132,12 @@ func (h *Hub) nextSerial(prev int64) int64 {
 // zone status and the status of every record set routed to the zone, and
 // returns those record statuses. With drop, the zone is emptied (zone deletion).
 func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types.NamespacedName][]crd.RecordStatus, error) {
+	// The zone lock covers the reads too: two syncs of one zone (zone
+	// controller, record set controller, health recovery) must not both build
+	// on the same previous serial.
+	unlock := h.lockZone(apex)
+	defer unlock()
+
 	zones, err := h.listZones(ctx)
 	if err != nil {
 		return nil, err
@@ -141,9 +151,6 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 		return nil, err
 	}
 	recs, statuses := buildHosted(z, zones, sets, h.namespace)
-
-	unlock := h.lockZone(apex)
-	defer unlock()
 
 	if drop {
 		recs = nil
@@ -167,14 +174,39 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 		Records: recs,
 	}
 	memo, known := h.getMemo(apex)
-	if known && z.Status.Serial != 0 && contentEqual(memo.last, content) {
+	// The status comes from the cache and can miss this hub's last write; the
+	// memo cannot. Build on whichever is newer.
+	prevSerial, prevJournal := z.Status.Serial, z.Status.Journal
+	if known && int64(memo.last.Serial) > prevSerial {
+		prevSerial, prevJournal = int64(memo.last.Serial), memo.journal
+	}
+	saveStatus := func(serial int64, journal []crd.JournalEntry) error {
+		now := metav1.NewTime(h.now())
+		owned := countInt32(len(recs))
+		return h.patchZoneStatus(ctx, z.Name, func(s *crd.DNSZoneStatus) {
+			s.Serial = serial
+			s.Journal = journal
+			s.OwnedRecords = owned
+			s.LastSyncTime = &now
+			s.State = crd.Connected
+			s.Message = ""
+		})
+	}
+	if known && prevSerial != 0 && contentEqual(memo.last, content) {
+		// The zone manager already holds this content. A status that is
+		// behind it (its earlier write failed) is written again.
+		if z.Status.Serial < int64(memo.last.Serial) {
+			if err := saveStatus(int64(memo.last.Serial), memo.journal); err != nil {
+				return statuses, err
+			}
+		}
 		if err := h.writeHostedStatuses(ctx, apex, statuses); err != nil {
 			return nil, err
 		}
 		return statuses, nil
 	}
 
-	serial := h.nextSerial(z.Status.Serial)
+	serial := h.nextSerial(prevSerial)
 	if serial < 0 || serial > math.MaxUint32 {
 		return nil, fmt.Errorf("hosted zone %s: serial %d is outside the wire range", apex, serial)
 	}
@@ -184,7 +216,7 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 	// changed, the journal restarts and transfers fall back to AXFR.
 	var journal []crd.JournalEntry
 	if known && memo.last.SOA == content.SOA && slices.Equal(memo.last.NS, content.NS) {
-		journal = append(journal, z.Status.Journal...)
+		journal = append(journal, prevJournal...)
 		journal = append(journal, journalEntry(serial, memo.last.Records, recs))
 		if n := len(journal); n > maxJournal {
 			journal = journal[n-maxJournal:]
@@ -206,23 +238,16 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 		return nil, fmt.Errorf("hosted zone %s: manager stored serial %d, want %d", apex, resp.Serial, content.Serial)
 	}
 	h.noteSuccess(apex)
+	// Remember the content as soon as the zone manager holds it, before the
+	// status write: if that write fails, the next sync still builds on this
+	// serial (a changed content gets a higher one, and the same content
+	// writes the status again), so no serial is ever reused.
+	h.setMemo(apex, hostedMemo{last: content, journal: journal})
 
-	now := metav1.NewTime(h.now())
-	owned := countInt32(len(recs))
-	if err := h.patchZoneStatus(ctx, z.Name, func(s *crd.DNSZoneStatus) {
-		s.Serial = serial
-		s.Journal = journal
-		s.OwnedRecords = owned
-		s.LastSyncTime = &now
-		s.State = crd.Connected
-		s.Message = ""
-	}); err != nil {
+	if err := saveStatus(serial, journal); err != nil {
 		return statuses, err
 	}
-	// Remember the content only once its serial and journal are saved. If the
-	// status write fails, the next sync sends the same content with the same
-	// serial again, which the zone manager accepts as no change.
-	h.setMemo(apex, hostedMemo{last: content})
+	now := metav1.NewTime(h.now())
 	for k := range statuses {
 		for i := range statuses[k] {
 			if statuses[k][i].State == crd.RecordStatePublished {

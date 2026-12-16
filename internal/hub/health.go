@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/GameplanePanel/gameplane/dns/internal/crd"
+	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 )
 
 // managerHealth is the health state of one configured manager.
@@ -40,8 +44,8 @@ func (h *Hub) healthOf(name string) *managerHealth {
 // restart shorter than the grace period still gets its hosted content back.
 func (h *Hub) CheckHealth(ctx context.Context) error {
 	var errs []error
-	for name, m := range h.managers {
-		resp, err := m.Health(ctx)
+	for name, r := range h.pollHealth(ctx) {
+		resp, err := r.resp, r.err
 		st := h.healthOf(name)
 		now := h.now()
 		if err == nil {
@@ -71,6 +75,36 @@ func (h *Hub) CheckHealth(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// healthResult is one manager's answer to a health check.
+type healthResult struct {
+	resp managerapi.HealthResponse
+	err  error
+}
+
+// pollHealth asks every manager for its health at the same time, each with
+// healthCallTimeout, so one manager that hangs cannot delay the checks of the
+// others past healthGrace.
+func (h *Hub) pollHealth(ctx context.Context) map[string]healthResult {
+	names := slices.Sorted(maps.Keys(h.managers))
+	results := make([]healthResult, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		m := h.managers[name]
+		wg.Go(func() {
+			callCtx, cancel := context.WithTimeout(ctx, healthCallTimeout)
+			defer cancel()
+			resp, err := m.Health(callCtx)
+			results[i] = healthResult{resp: resp, err: err}
+		})
+	}
+	wg.Wait()
+	out := make(map[string]healthResult, len(names))
+	for i, name := range names {
+		out[name] = results[i]
+	}
+	return out
 }
 
 // unreachableDue reports whether a failing manager has been silent long enough
@@ -144,11 +178,15 @@ func (h *Hub) recoverManager(ctx context.Context, name string) error {
 // zone manager serves nothing after a restart until the hub sends the zone.
 // Without a remembered content the zone is synced from scratch.
 func (h *Hub) resendHosted(ctx context.Context, apex string) error {
-	memo, known := h.getMemo(apex)
-	if !known {
+	if _, known := h.getMemo(apex); !known {
 		_, err := h.syncHosted(ctx, apex, false)
 		return err
 	}
+	// The memo is read again under the zone lock, so a sync that ran in
+	// between is not undone by resending older content.
+	unlock := h.lockZone(apex)
+	defer unlock()
+	memo, _ := h.getMemo(apex)
 	zones, err := h.listZones(ctx)
 	if err != nil {
 		return err
@@ -161,8 +199,6 @@ func (h *Hub) resendHosted(ctx context.Context, apex string) error {
 	if err != nil {
 		return err
 	}
-	unlock := h.lockZone(apex)
-	defer unlock()
 	if _, err := m.PutHosted(ctx, apex, memo.last); err != nil {
 		h.noteFailure(apex, err)
 		return fmt.Errorf("resend hosted zone %s: %w", apex, err)
