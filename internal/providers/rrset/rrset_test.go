@@ -74,3 +74,14 @@ func TestTTLSecondsRange(t *testing.T) {
 		t.Fatal("TTLSeconds accepted a TTL above the int32 range")
 	}
 }
+
+// Every record's TTL is checked, not only the first of each set.
+func TestGroupRefusesOutOfRangeTTLOnLaterRecord(t *testing.T) {
+	recs := []libdns.Record{
+		libdns.RR{Name: "x", Type: "A", TTL: 300 * time.Second, Data: "198.51.100.7"},
+		libdns.RR{Name: "x", Type: "A", TTL: time.Duration(math.MaxInt32+1) * time.Second, Data: "198.51.100.8"},
+	}
+	if _, err := Group(recs, "example.com", nil); err == nil {
+		t.Fatal("Group accepted an out-of-range TTL on the second record of a set")
+	}
+}
