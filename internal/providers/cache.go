@@ -32,6 +32,9 @@ type Cache struct {
 
 	mu      sync.Mutex
 	entries map[string]*cacheEntry
+	// evictions counts the evictions of each zone, so that a provider built
+	// before an eviction is not cached after it (see epoch and storeIf).
+	evictions map[string]uint64
 }
 
 // cacheEntry is the cached provider of one zone and its last record list.
@@ -81,6 +84,11 @@ func (c *Cache) provider(zone string, key openKey) (Provider, bool) {
 func (c *Cache) store(zone string, key openKey, p Provider) Provider {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.storeLocked(zone, key, p)
+}
+
+// storeLocked is store with c.mu held.
+func (c *Cache) storeLocked(zone string, key openKey, p Provider) Provider {
 	if c.entries == nil {
 		c.entries = map[string]*cacheEntry{}
 	}
@@ -94,6 +102,30 @@ func (c *Cache) evict(zone string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.entries, zone)
+	if c.evictions == nil {
+		c.evictions = map[string]uint64{}
+	}
+	c.evictions[zone]++
+}
+
+// epoch returns the eviction count of zone, to pass to storeIf.
+func (c *Cache) epoch(zone string) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.evictions[zone]
+}
+
+// storeIf caches p like store, unless zone was evicted since epoch was read:
+// p was then built from credentials that may have been rejected meanwhile, so
+// it serves only the call that built it and the next call reads the Secret
+// again.
+func (c *Cache) storeIf(zone string, key openKey, p Provider, epoch uint64) Provider {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.evictions[zone] != epoch {
+		return p
+	}
+	return c.storeLocked(zone, key, p)
 }
 
 // cachedRecords returns the records of zone read less than ReadTTL ago by

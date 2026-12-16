@@ -76,7 +76,9 @@ func (z *Zones) Open(ctx context.Context, zone string) (Provider, error) {
 		return nil, &managerapi.Error{Code: managerapi.CodeCredentialsRejected, Message: "zone has no credentials secret"}
 	}
 	cacheKey, key := dnsname.Canonical(zone), openKeyOf(dz)
+	var epoch uint64
 	if z.Cache != nil {
+		epoch = z.Cache.epoch(cacheKey)
 		if p, ok := z.Cache.provider(cacheKey, key); ok {
 			return p, nil
 		}
@@ -96,7 +98,7 @@ func (z *Zones) Open(ctx context.Context, zone string) (Provider, error) {
 		return nil, fmt.Errorf("build provider: %w", err)
 	}
 	if z.Cache != nil {
-		return z.Cache.store(cacheKey, key, p), nil
+		return z.Cache.storeIf(cacheKey, key, p, epoch), nil
 	}
 	return p, nil
 }
