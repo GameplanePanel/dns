@@ -4,6 +4,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 )
 
@@ -31,7 +32,7 @@ func (s *Store) Put(apex string, hz managerapi.HostedZone) (changed bool, err er
 	if err := ValidateContent(apex, hz); err != nil {
 		return false, err
 	}
-	key := canonical(apex)
+	key := dnsname.Canonical(apex)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, ok := s.zones[key]
@@ -56,7 +57,7 @@ func (s *Store) Put(apex string, hz managerapi.HostedZone) (changed bool, err er
 func (s *Store) Get(apex string) (managerapi.HostedZone, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	hz, ok := s.zones[canonical(apex)]
+	hz, ok := s.zones[dnsname.Canonical(apex)]
 	return hz, ok
 }
 

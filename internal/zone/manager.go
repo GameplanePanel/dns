@@ -8,11 +8,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/GameplanePanel/gameplane/dns/internal/crd"
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 )
 
 // Provider is the Health name of the zone manager.
-const Provider = "zone"
+const Provider = managerapi.ProviderZone
 
 // Manager implements managerapi.Manager for hosted zones. Record calls are not
 // served: a hosted zone is replaced whole through PutHosted.
@@ -84,8 +85,8 @@ func (m *Manager) PutHosted(ctx context.Context, zone string, content managerapi
 		return managerapi.HostedResponse{}, err
 	}
 	if changed {
-		m.log.Info("hosted zone updated", "zone", canonical(zone), "serial", content.Serial, "records", len(content.Records))
-		m.notify.Notify(ctx, canonical(zone), content.Serial)
+		m.log.Info("hosted zone updated", "zone", dnsname.Canonical(zone), "serial", content.Serial, "records", len(content.Records))
+		m.notify.Notify(ctx, dnsname.Canonical(zone), content.Serial)
 	}
 	return managerapi.HostedResponse{Serial: content.Serial}, nil
 }

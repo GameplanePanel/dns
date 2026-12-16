@@ -3,6 +3,7 @@ package managerapi
 import (
 	"context"
 	"fmt"
+	"slices"
 )
 
 // Error codes of the protocol. The hub maps them to DNSZone.status.state and to
@@ -71,4 +72,17 @@ type CredentialsDeleter interface {
 	// is being removed and allows it. A Secret that is already gone, or that
 	// the zone does not allow to delete, is not an error.
 	DeleteCredentials(ctx context.Context, zone string) error
+}
+
+// ProviderZone is the manager key of the hidden-primary zone manager, which
+// serves Hosted zones.
+const ProviderZone = "zone"
+
+// providerTypes are the manager keys of spec 046: the provider managers and
+// the zone manager.
+var providerTypes = []string{"cloudflare", "ovh", "hetzner", "rfc2136", ProviderZone}
+
+// IsProviderType reports whether name is a manager key of spec 046.
+func IsProviderType(name string) bool {
+	return slices.Contains(providerTypes, name)
 }

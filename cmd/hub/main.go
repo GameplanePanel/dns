@@ -30,14 +30,13 @@ import (
 // Version is set at build time with -ldflags "-X main.Version=...".
 var Version = "dev"
 
-// knownProviders are the manager keys the hub accepts (spec 046).
-var knownProviders = map[string]bool{
-	"cloudflare": true,
-	"ovh":        true,
-	"hetzner":    true,
-	"rfc2136":    true,
-	"zone":       true,
-}
+// Limits of the hub's calls to the managers: the whole call, its TLS
+// handshake, and how long an idle keep-alive connection is kept.
+const (
+	managerCallTimeout  = 30 * time.Second
+	tlsHandshakeTimeout = 10 * time.Second
+	idleConnTimeout     = 90 * time.Second
+)
 
 // repeated collects a flag that may be given several times.
 type repeated []string
@@ -145,7 +144,7 @@ func buildManagers(values []string, certFile, keyFile, caFile string) (map[strin
 		if !ok {
 			return nil, fmt.Errorf("--manager-url %q: want provider=https://host:port", v)
 		}
-		if !knownProviders[provider] {
+		if !managerapi.IsProviderType(provider) {
 			return nil, fmt.Errorf("--manager-url %q: unknown provider %q", v, provider)
 		}
 		if _, dup := out[provider]; dup {
@@ -160,8 +159,13 @@ func buildManagers(values []string, certFile, keyFile, caFile string) (map[strin
 			return nil, fmt.Errorf("load manager TLS for %s: %w", provider, err)
 		}
 		hc := &http.Client{
-			Timeout:   30 * time.Second,
-			Transport: &http.Transport{TLSClientConfig: tlsCfg},
+			Timeout: managerCallTimeout,
+			// No proxy: managers are cluster Services reached directly.
+			Transport: &http.Transport{
+				TLSClientConfig:     tlsCfg,
+				TLSHandshakeTimeout: tlsHandshakeTimeout,
+				IdleConnTimeout:     idleConnTimeout,
+			},
 		}
 		c, err := managerclient.NewClient(raw, hc)
 		if err != nil {

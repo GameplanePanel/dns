@@ -13,11 +13,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
-	"github.com/GameplanePanel/gameplane/dns/internal/providers"
 	"github.com/libdns/libdns"
 	librfc "github.com/libdns/rfc2136"
 	"github.com/miekg/dns"
+
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
+	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
+	"github.com/GameplanePanel/gameplane/dns/internal/providers"
+	"github.com/GameplanePanel/gameplane/dns/internal/providers/rrset"
 )
 
 // Keys of the credentials Secret (research R3).
@@ -44,7 +47,7 @@ var _ providers.Provider = (*Client)(nil)
 // New builds the Client for the zone origin (FQDN) from the credentials Secret
 // data. Errors name the missing key, never its value.
 func New(origin string, creds map[string][]byte) (*Client, error) {
-	origin = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(origin)), ".")
+	origin = dnsname.Canonical(origin)
 	if origin == "" {
 		return nil, errors.New("rfc2136: zone origin is empty")
 	}
@@ -66,10 +69,10 @@ func New(origin string, creds map[string][]byte) (*Client, error) {
 		missing = append(missing, KeyTSIGAlgorithm+" (hmac-sha256, hmac-sha384 or hmac-sha512)")
 	}
 	if len(missing) > 0 {
-		return nil, credentialsError("credentials secret has missing or invalid keys: " + strings.Join(missing, ", "))
+		return nil, providers.CredentialsError("credentials secret has missing or invalid keys: " + strings.Join(missing, ", "))
 	}
 	if _, err := base64.StdEncoding.DecodeString(secret); err != nil {
-		return nil, credentialsError(KeyTSIGSecret + " is not base64")
+		return nil, providers.CredentialsError(KeyTSIGSecret + " is not base64")
 	}
 	return &Client{
 		origin: origin,
@@ -91,26 +94,7 @@ func (c *Client) GetRecords(ctx context.Context) ([]managerapi.Record, error) {
 	if err != nil {
 		return nil, classify(err)
 	}
-	type setID struct{ name, typ string }
-	var order []setID
-	sets := map[setID]*managerapi.Record{}
-	for _, rec := range recs {
-		rr := rec.RR()
-		id := setID{name: strings.ToLower(libdns.AbsoluteName(rr.Name, c.origin)), typ: strings.ToUpper(rr.Type)}
-		id.name = strings.TrimSuffix(id.name, ".")
-		set, ok := sets[id]
-		if !ok {
-			set = &managerapi.Record{Name: id.name, Type: id.typ, TTL: int(rr.TTL / time.Second)}
-			sets[id] = set
-			order = append(order, id)
-		}
-		set.Values = append(set.Values, rr.Data)
-	}
-	out := make([]managerapi.Record, 0, len(order))
-	for _, id := range order {
-		out = append(out, *sets[id])
-	}
-	return out, nil
+	return rrset.Group(recs, c.origin, nil)
 }
 
 // PutRecords implements providers.Provider: each named set is replaced in one UPDATE.
@@ -189,8 +173,4 @@ func classify(err error) error {
 		return &managerapi.Error{Code: managerapi.CodeProviderError, Message: "the server returned RCODE " + m[1]}
 	}
 	return &managerapi.Error{Code: managerapi.CodeProviderError, Message: "DNS request to the server failed"}
-}
-
-func credentialsError(msg string) error {
-	return &managerapi.Error{Code: managerapi.CodeCredentialsRejected, Message: msg}
 }

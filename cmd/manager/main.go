@@ -34,8 +34,18 @@ import (
 // Version is set at build time with -ldflags "-X main.Version=...".
 var Version = "dev"
 
-// keyRefreshInterval is how often the zone manager reloads its TSIG Secrets.
-const keyRefreshInterval = 30 * time.Second
+const (
+	// keyRefreshInterval is how often the zone manager reloads its TSIG Secrets.
+	keyRefreshInterval = 30 * time.Second
+
+	// Hub listener limits. A request body (at most 8 MiB of hosted zone
+	// content) must arrive within readTimeout; idle keep-alive connections
+	// are closed after idleTimeout.
+	readHeaderTimeout = 10 * time.Second
+	readTimeout       = time.Minute
+	idleTimeout       = 2 * time.Minute
+	shutdownTimeout   = 10 * time.Second
+)
 
 type config struct {
 	provider  string
@@ -52,7 +62,7 @@ func parseFlags(args []string) (config, error) {
 	var cfg config
 	fs := flag.NewFlagSet("dns-manager", flag.ContinueOnError)
 	fs.StringVar(&cfg.provider, "provider", "", "provider type: cloudflare, ovh, hetzner, rfc2136 or zone")
-	fs.StringVar(&cfg.namespace, "namespace", "", "release namespace holding the credentials Secrets")
+	fs.StringVar(&cfg.namespace, "namespace", "", "namespace holding the credentials Secrets (for --provider zone, the TSIG Secrets)")
 	fs.StringVar(&cfg.listen, "listen", ":8443", "address of the hub protocol listener (mTLS)")
 	fs.StringVar(&cfg.tlsCert, "tls-cert", "", "manager certificate (PEM)")
 	fs.StringVar(&cfg.tlsKey, "tls-key", "", "manager private key (PEM)")
@@ -63,23 +73,23 @@ func parseFlags(args []string) (config, error) {
 		return config{}, fmt.Errorf("parse flags: %w", err)
 	}
 
-	switch cfg.provider {
-	case "cloudflare", "ovh", "hetzner", "rfc2136", "zone":
-	case "":
+	switch {
+	case cfg.provider == "":
 		return config{}, errors.New("--provider is required")
-	default:
+	case !managerapi.IsProviderType(cfg.provider):
 		return config{}, fmt.Errorf("unknown provider %q", cfg.provider)
 	}
-	required := map[string]string{
-		"--namespace": cfg.namespace,
-		"--tls-cert":  cfg.tlsCert,
-		"--tls-key":   cfg.tlsKey,
-		"--tls-ca":    cfg.tlsCA,
-		"--hub-cn":    cfg.hubCN,
+	// Checked in this order, so the first missing flag is the one reported.
+	required := []struct{ flag, value string }{
+		{"--namespace", cfg.namespace},
+		{"--tls-cert", cfg.tlsCert},
+		{"--tls-key", cfg.tlsKey},
+		{"--tls-ca", cfg.tlsCA},
+		{"--hub-cn", cfg.hubCN},
 	}
-	for _, flagName := range []string{"--namespace", "--tls-cert", "--tls-key", "--tls-ca", "--hub-cn"} {
-		if required[flagName] == "" {
-			return config{}, fmt.Errorf("%s is required", flagName)
+	for _, r := range required {
+		if r.value == "" {
+			return config{}, fmt.Errorf("%s is required", r.flag)
 		}
 	}
 	return cfg, nil
@@ -93,7 +103,7 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if cfg.provider == "zone" {
+	if cfg.provider == managerapi.ProviderZone {
 		return serveZone(ctx, cfg)
 	}
 	return serveProvider(ctx, cfg)
@@ -220,7 +230,9 @@ func runHubListener(ctx context.Context, cfg config, mgr ctrl.Manager, handler h
 		Addr:              cfg.listen,
 		Handler:           handler,
 		TLSConfig:         tlsCfg,
-		ReadHeaderTimeout: 10 * time.Second,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		IdleTimeout:       idleTimeout,
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -245,7 +257,7 @@ func runHubListener(ctx context.Context, cfg config, mgr ctrl.Manager, handler h
 		runErr = fmt.Errorf("background service: %w", err)
 	}
 	cancel()
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer shutdownCancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil && runErr == nil {
 		runErr = fmt.Errorf("shut down hub listener: %w", err)

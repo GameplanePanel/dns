@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/GameplanePanel/gameplane/dns/internal/crd"
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 )
 
@@ -81,7 +82,7 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 		return
 	}
 	q := r.Question[0]
-	apex := canonical(q.Name)
+	apex := dnsname.Canonical(q.Name)
 	qtype := dns.TypeToString[q.Qtype]
 	switch q.Qtype {
 	case dns.TypeSOA, dns.TypeAXFR, dns.TypeIXFR:
@@ -293,7 +294,7 @@ func parseSecondary(address string) (netip.Prefix, error) {
 // findHosted returns the hosted zone with apex from zones, or nil.
 func findHosted(zones []crd.DNSZone, apex string) *crd.DNSZone {
 	for i := range zones {
-		if canonical(zones[i].Spec.Zone) == canonical(apex) {
+		if dnsname.Canonical(zones[i].Spec.Zone) == dnsname.Canonical(apex) {
 			return &zones[i]
 		}
 	}

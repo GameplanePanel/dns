@@ -2,7 +2,6 @@ package owner
 
 import (
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -70,41 +69,6 @@ func TestParseRejectsMalformed(t *testing.T) {
 			}
 			if !errors.Is(err, ErrInvalid) {
 				t.Fatalf("Parse(%q) error %v does not wrap ErrInvalid", in, err)
-			}
-		})
-	}
-}
-
-func TestParseValuesMultipleTypes(t *testing.T) {
-	values := []string{
-		"v=1;cluster=c1;ref=games/mc;type=A",
-		"v=1;cluster=c1;ref=games/mc;type=AAAA",
-	}
-	got, err := ParseValues(values)
-	if err != nil {
-		t.Fatalf("ParseValues: %v", err)
-	}
-	want := []Marker{
-		{Cluster: "c1", Namespace: "games", Name: "mc", Type: "A"},
-		{Cluster: "c1", Namespace: "games", Name: "mc", Type: "AAAA"},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("ParseValues = %+v, want %+v", got, want)
-	}
-}
-
-func TestParseValuesRejects(t *testing.T) {
-	cases := map[string][]string{
-		"no values":           {},
-		"duplicate type":      {"v=1;cluster=c1;ref=games/mc;type=A", "v=1;cluster=c1;ref=games/mc;type=A"},
-		"different cluster":   {"v=1;cluster=c1;ref=games/mc;type=A", "v=1;cluster=c2;ref=games/mc;type=AAAA"},
-		"different server":    {"v=1;cluster=c1;ref=games/mc;type=A", "v=1;cluster=c1;ref=games/other;type=AAAA"},
-		"one malformed value": {"v=1;cluster=c1;ref=games/mc;type=A", "garbage"},
-	}
-	for name, values := range cases {
-		t.Run(name, func(t *testing.T) {
-			if _, err := ParseValues(values); err == nil || !errors.Is(err, ErrInvalid) {
-				t.Fatalf("ParseValues(%q) = %v, want ErrInvalid", values, err)
 			}
 		})
 	}

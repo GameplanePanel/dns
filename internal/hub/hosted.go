@@ -1,10 +1,11 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/GameplanePanel/gameplane/dns/internal/crd"
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 )
 
@@ -42,18 +44,17 @@ type hostedMemo struct {
 // Admin record sets win over GameServer record sets of the same name and type;
 // among GameServer sets the first by namespace and name wins.
 func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, adminNamespace string) ([]managerapi.Record, map[types.NamespacedName][]crd.RecordStatus) {
-	ordered := make([]crd.DNSRecordSet, 0, len(sets))
-	ordered = append(ordered, sets...)
-	sort.SliceStable(ordered, func(i, j int) bool {
-		ai := ordered[i].Spec.Owner.Kind == crd.OwnerKindAdmin
-		aj := ordered[j].Spec.Owner.Kind == crd.OwnerKindAdmin
-		if ai != aj {
-			return ai
+	ordered := slices.Clone(sets)
+	slices.SortStableFunc(ordered, func(a, b crd.DNSRecordSet) int {
+		aAdmin := a.Spec.Owner.Kind == crd.OwnerKindAdmin
+		bAdmin := b.Spec.Owner.Kind == crd.OwnerKindAdmin
+		if aAdmin != bAdmin {
+			if aAdmin {
+				return -1
+			}
+			return 1
 		}
-		if ordered[i].Namespace != ordered[j].Namespace {
-			return ordered[i].Namespace < ordered[j].Namespace
-		}
-		return ordered[i].Name < ordered[j].Name
+		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
 	})
 
 	type winner struct {
@@ -75,7 +76,7 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 		key := keyOf(rs)
 		for _, rec := range rs.Spec.Records {
 			zz := zoneFor(rs, rec.Name, zones)
-			if zz == nil || normalizeName(zz.Spec.Zone) != normalizeName(z.Spec.Zone) {
+			if zz == nil || dnsname.Canonical(zz.Spec.Zone) != dnsname.Canonical(z.Spec.Zone) {
 				continue
 			}
 			st := crd.RecordStatus{Name: rec.Name, Type: rec.Type, Zone: z.Spec.Zone}
@@ -93,7 +94,7 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 				}
 				won[k] = winner{admin: rs.Spec.Owner.Kind == crd.OwnerKindAdmin, reason: reason}
 				recs = append(recs, managerapi.Record{
-					Name:   normalizeName(rec.Name),
+					Name:   dnsname.Canonical(rec.Name),
 					Type:   rec.Type,
 					TTL:    recordTTL(rs, z, rec),
 					Values: append([]string(nil), rec.Values...),
@@ -104,11 +105,8 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 			statuses[key] = append(statuses[key], st)
 		}
 	}
-	sort.SliceStable(recs, func(i, j int) bool {
-		if recs[i].Name != recs[j].Name {
-			return recs[i].Name < recs[j].Name
-		}
-		return recs[i].Type < recs[j].Type
+	slices.SortStableFunc(recs, func(a, b managerapi.Record) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Type, b.Type))
 	})
 	return recs, statuses
 }
@@ -185,7 +183,7 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 	// IXFR needs the previous content. Without it, or when the SOA or NS data
 	// changed, the journal restarts and transfers fall back to AXFR.
 	var journal []crd.JournalEntry
-	if known && memo.last.SOA == content.SOA && sameStrings(memo.last.NS, content.NS) {
+	if known && memo.last.SOA == content.SOA && slices.Equal(memo.last.NS, content.NS) {
 		journal = append(journal, z.Status.Journal...)
 		journal = append(journal, journalEntry(serial, memo.last.Records, recs))
 		if n := len(journal); n > maxJournal {
@@ -253,7 +251,7 @@ func (h *Hub) writeHostedStatuses(ctx context.Context, apex string, statuses map
 		merged := make([]crd.RecordStatus, 0, len(rs.Status.Records)+len(recs))
 		prior := map[string]crd.RecordStatus{}
 		for _, cur := range rs.Status.Records {
-			if normalizeName(cur.Zone) != normalizeName(apex) {
+			if dnsname.Canonical(cur.Zone) != dnsname.Canonical(apex) {
 				merged = append(merged, cur)
 				continue
 			}
@@ -323,7 +321,7 @@ func countInt32(n int) int32 {
 
 // contentEqual reports whether two hosted contents differ in anything but the serial.
 func contentEqual(a, b managerapi.HostedZone) bool {
-	if a.SOA != b.SOA || !sameStrings(a.NS, b.NS) || len(a.Records) != len(b.Records) {
+	if a.SOA != b.SOA || !slices.Equal(a.NS, b.NS) || len(a.Records) != len(b.Records) {
 		return false
 	}
 	for i := range a.Records {
@@ -335,19 +333,7 @@ func contentEqual(a, b managerapi.HostedZone) bool {
 }
 
 func sameRecord(a, b managerapi.Record) bool {
-	return a.Name == b.Name && a.Type == b.Type && a.TTL == b.TTL && sameStrings(a.Values, b.Values)
-}
-
-func sameStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
+	return a.Name == b.Name && a.Type == b.Type && a.TTL == b.TTL && slices.Equal(a.Values, b.Values)
 }
 
 // journalEntry records what changed between two contents at serial.

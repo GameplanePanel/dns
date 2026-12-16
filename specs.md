@@ -13,7 +13,7 @@ The hub and the managers speak an mTLS HTTP/JSON protocol. Only the hub's client
 
 ## Hub
 
-Entry point: `cmd/hub/main.go`. Flags: `--cluster-id` (required; goes into ownership markers), `--namespace` (release namespace, where Admin record sets live), `--manager-url provider=https://host:8443` (repeatable; providers cloudflare, ovh, hetzner, rfc2136 and zone), `--tls-cert`, `--tls-key`, `--tls-ca`, plus the controller-runtime leader election and probe flags. Metrics are served over HTTPS only (`--metrics-bind-address`, default `:8443`, TLS 1.3, with the hub's own certificate); plain HTTP is never served. The health probes on `:8081` are the kubelet's plain HTTP probes and carry no data.
+Entry point: `cmd/hub/main.go`. Flags: `--cluster-id` (required; goes into ownership markers), `--namespace` (release namespace, where Admin record sets live), `--manager-url provider=https://host:8443` (repeatable; providers cloudflare, ovh, hetzner, rfc2136 and zone), `--tls-cert`, `--tls-key`, `--tls-ca`, plus the controller-runtime leader election and probe flags. Each manager call has a 30 second limit, with 10 seconds for the TLS handshake; idle connections to a manager are closed after 90 seconds. Metrics are served over HTTPS only (`--metrics-bind-address`, default `:8443`, TLS 1.3, with the hub's own certificate); plain HTTP is never served. The health probes on `:8081` are the kubelet's plain HTTP probes and carry no data.
 
 Reconcilers (`internal/hub`):
 
@@ -36,13 +36,13 @@ Reconcilers (`internal/hub`):
 
 ## Managers
 
-Both manager kinds share one process shape (`cmd/manager/main.go`): a controller-runtime cache for `DNSZone` objects, the hub protocol on `--listen` (default `:8443`) over mTLS, and for `zone` also the DNS listener on `--dns-listen` (default `:53`).
+Both manager kinds share one process shape (`cmd/manager/main.go`): a controller-runtime cache for `DNSZone` objects, the hub protocol on `--listen` (default `:8443`) over mTLS (a request must be read within one minute; idle connections close after two minutes), and for `zone` also the DNS listener on `--dns-listen` (default `:53`).
 
 **Provider managers** (`internal/providers`): a provider implements the `Provider` interface (get, put and delete record sets for one zone, with no notion of ownership). The generic adapter `ManagerFor` adds the ownership rules: `Owned` lists the marker TXT records and resolves them; `PutRecord` writes the record and its marker, merging the marker with the values of other types and refusing to replace another cluster's record; `DeleteRecord` re-reads the marker and returns `not_owned` unless it equals the one sent, then removes the record and this type's marker value; `CheckZone` creates and deletes the TXT record `_gameplane-check.<zone>`.
 
-Zones are opened by `providers.Zones`: it reads the `DNSZone` (it must be of kind Provider and of this manager's provider type), then the credentials Secret named in `spec.credentialsSecretRef` from the release namespace. A Secret without the label `gameplane.io/dns-credentials=<provider>` is refused with `credentials_rejected`.
+Zones are opened by `providers.Zones`: it reads the `DNSZone` (it must be of kind Provider and of this manager's provider type), then the credentials Secret named in `spec.credentialsSecretRef` from the manager's credentials namespace (`--namespace`; the chart passes the provider's own DNS credentials namespace). A Secret without the label `gameplane.io/dns-credentials=<provider>` is refused with `credentials_rejected`.
 
-On the hub's `DELETE /v1/zones/{zone}/credentials`, `providers.Zones.DeleteCredentials` deletes the zone's credentials Secret. It acts only while the `DNSZone` is being deleted (otherwise `invalid_request` "zone is not being removed"), is of kind Provider for this manager's provider type, carries `gameplane.local/dns-delete-credentials: "true"` and names a Secret; the Secret must be in the release namespace and carry this provider's label, or it is left alone. The delete carries a UID precondition, so a Secret recreated in between is kept. A zone or Secret that is already gone answers `204`. Provider managers therefore need `get` and `delete` on Secrets in the credentials namespace (still no `list` or `watch`). The zone manager does not serve this call and answers `not_supported`.
+On the hub's `DELETE /v1/zones/{zone}/credentials`, `providers.Zones.DeleteCredentials` deletes the zone's credentials Secret. It acts only while the `DNSZone` is being deleted (otherwise `invalid_request` "zone is not being removed"), is of kind Provider for this manager's provider type, carries `gameplane.local/dns-delete-credentials: "true"` and names a Secret; the Secret must be in the credentials namespace and carry this provider's label, or it is left alone. The delete carries a UID precondition, so a Secret recreated in between is kept. A zone or Secret that is already gone answers `204`. Provider managers therefore need `get` and `delete` on Secrets in the credentials namespace (still no `list` or `watch`). The zone manager does not serve this call and answers `not_supported`.
 
 **RFC 2136** (`internal/providers/rfc2136`): built on `github.com/libdns/rfc2136`. The Secret keys are `server` (host:port), `tsigName`, `tsigAlgorithm` and `tsigSecret`. Protocol errors map to the contract codes.
 
@@ -78,7 +78,7 @@ Errors are `{"code", "message", "retryAfterSeconds"}` with the codes `credential
 Every record Gameplane creates has a companion TXT record at `_gameplane-owner.<record name>` (`internal/owner`, research R6). A record counts as Gameplane's only when its marker exists and names the cluster and the server.
 
 - **Format**: `v=1;cluster=<id>;ref=<namespace>/<name>;type=<type>`. Exactly four fields in this order; version `1`; identifiers use letters, digits, `.`, `-` and `_`; `ref` has one namespace and one name; `type` is `A`, `AAAA` or `SRV`.
-- **Several types per name**: a name can hold an A and an AAAA record at once, so the marker TXT record carries one value per owned type. Parsing rejects two values for the same type, and values that disagree on cluster or server.
+- **Several types per name**: a name can hold an A and an AAAA record at once, so the marker TXT record carries one value per owned type. Each value is parsed on its own: after a hand-over within the cluster, the A and the AAAA record of one name can belong to different servers.
 
 **Rules**
 
@@ -106,7 +106,7 @@ The zone manager is the hidden primary of a Hosted zone (spec 046, FR-015..FR-01
 
 Everything else is answered REFUSED and logged with the source, the name, the type and the reason. AXFR over UDP is refused. IXFR over UDP is answered with the TC bit so the client retries over TCP.
 
-**Keys** (`keyring.go`). Each TSIG Secret must be in the release namespace, carry the label `gameplane.io/dns-credentials=zone`, and hold `name` (the key name), `algorithm` (`hmac-sha256`) and `secret` (base64). The keyring reloads every 30 seconds. A Secret that fails is skipped and reported by name only.
+**Keys** (`keyring.go`). Each TSIG Secret must be in the zone manager's `--namespace` (the chart passes its DNS namespace), carry the label `gameplane.io/dns-credentials=zone`, and hold `name` (the key name), `algorithm` (`hmac-sha256`) and `secret` (base64). The keyring reloads every 30 seconds. A Secret that fails is skipped and reported by name only.
 
 **Transfers** (`server.go`, `build.go`). AXFR sends the SOA, the apex NS records, every record and the SOA again. IXFR (RFC 1995) is built from the journal the hub sends with the content: the current SOA, then for each change the old SOA, the removed records, the new SOA and the added records, then the current SOA. When the journal does not hold the client's serial, or does not end at the current serial, the answer falls back to AXFR. A client at the current serial gets only the SOA. Messages carry at most 100 RRs each.
 
@@ -118,8 +118,8 @@ Everything else is answered REFUSED and logged with the source, the name, the ty
 
 ## Adding a provider
 
-1. **Implement `providers.Provider`** in `internal/providers/<name>/`: get, put and delete one record set in one zone, with no ownership logic. Load the zone's credentials from the `map[string][]byte` the factory passes in; never log them.
+1. **Implement `providers.Provider`** in `internal/providers/<name>/`: get, put and delete one record set in one zone, with no ownership logic. Load the zone's credentials from the `map[string][]byte` the factory passes in; never log them. A provider built on a libdns library groups its per-record list with `rrset.Group` (`internal/providers/rrset`), and returns `providers.CredentialsError` for an incomplete Secret. `rrset.Group` checks the TTL of every record and refuses one that does not fit in an int32, which fails the whole read. Names are compared in the form `dnsname.Canonical` returns (lowercase, no trailing dot, no surrounding space).
 2. **Map the provider's errors** to the contract codes (`managerapi.Code*`): bad credentials → `credentials_rejected`, unknown zone → `zone_not_found`, no write access → `no_write_permission`, throttling → `rate_limited` with `RetryAfterSeconds`. Everything else is `provider_error`.
-3. **Add a command case** in `cmd/manager/main.go`: accept the provider name in `parseFlags` and add its constructor to `buildProvider`; `serveProvider` does the rest.
-4. **Register the type** in the hub: `--manager-url <name>=https://…` must reach the manager, and the `DNSZone` CRD enum (`spec.provider`) must list the name in the Gameplane operator (its `contracts/crds.md`).
+3. **Add the name and a command case**: add the name to `providerTypes` in `internal/managerapi/manager.go` (both `cmd/manager`'s `parseFlags` and the hub's `--manager-url` check use it), and its constructor to `buildProvider` in `cmd/manager/main.go`; `serveProvider` does the rest.
+4. **Deploy it**: the hub's `--manager-url <name>=https://…` must reach the manager, and the `DNSZone` CRD enum (`spec.provider`) must list the name in the Gameplane operator (its `contracts/crds.md`).
 5. **Test it**: unit tests against recorded HTTP fixtures or an in-process server for the provider's library, covering the ownership rules through `ManagerFor` with an in-memory `Provider`, and an entry in the e2e `dns` bucket that skips when the provider's CI credentials are absent.

@@ -12,13 +12,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/GameplanePanel/gameplane/dns/internal/crd"
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
 )
 
 const hostedPendingReason = "Pending: zone content is being published"
 
 // recKey identifies one record of a set by name and type.
 func recKey(name, recordType string) string {
-	return normalizeName(name) + "|" + recordType
+	return dnsname.Canonical(name) + "|" + recordType
 }
 
 // ReconcileRecordSet brings one DNSRecordSet into the provider zones and the

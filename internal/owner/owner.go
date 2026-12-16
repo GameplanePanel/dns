@@ -5,9 +5,9 @@
 //
 // One record name can hold several record types (for example an A and an AAAA
 // record for the same host). The marker TXT record at that name therefore
-// carries one value per owned type: ParseValues accepts that multi-value form
-// and rejects two values for the same type or values that disagree on the
-// cluster or the server.
+// carries one value per owned type, and each value is parsed on its own: after
+// a hand-over within the cluster, the A and the AAAA record of one name can
+// belong to different servers.
 package owner
 
 import (
@@ -90,35 +90,6 @@ func Parse(s string) (Marker, error) {
 	}
 
 	return Marker{Cluster: cluster, Namespace: namespace, Name: name, Type: recordType}, nil
-}
-
-// ParseValues decodes the values of one marker TXT record. Every value must
-// parse, no two values may name the same type, and all values must name the
-// same cluster and server.
-func ParseValues(values []string) ([]Marker, error) {
-	if len(values) == 0 {
-		return nil, invalid("no values")
-	}
-	markers := make([]Marker, 0, len(values))
-	seen := make(map[string]bool, len(values))
-	for _, v := range values {
-		m, err := Parse(v)
-		if err != nil {
-			return nil, fmt.Errorf("parse marker value: %w", err)
-		}
-		if seen[m.Type] {
-			return nil, invalid("two values for type %s", m.Type)
-		}
-		seen[m.Type] = true
-		if len(markers) > 0 {
-			first := markers[0]
-			if m.Cluster != first.Cluster || m.Namespace != first.Namespace || m.Name != first.Name {
-				return nil, invalid("values name different owners")
-			}
-		}
-		markers = append(markers, m)
-	}
-	return markers, nil
 }
 
 func field(part, key string) (string, error) {

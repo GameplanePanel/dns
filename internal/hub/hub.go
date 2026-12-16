@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -27,7 +26,7 @@ import (
 const ZoneFinalizer = "gameplane.local/dns-zone"
 
 // zoneManagerKey is the manager key of the zone manager (hosted zones).
-const zoneManagerKey = "zone"
+const zoneManagerKey = managerapi.ProviderZone
 
 const (
 	maxJournal          = 20
@@ -169,11 +168,6 @@ func (h *Hub) ownerLabel(mk owner.Marker) string {
 		return mk.Name
 	}
 	return mk.Name + " in cluster " + mk.Cluster
-}
-
-// normalizeName lowercases a DNS name and drops a trailing dot.
-func normalizeName(n string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(n)), ".")
 }
 
 // listZones returns every DNSZone.

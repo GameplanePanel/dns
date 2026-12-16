@@ -22,8 +22,10 @@ import (
 	libcf "github.com/libdns/cloudflare"
 	"github.com/libdns/libdns"
 
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 	"github.com/GameplanePanel/gameplane/dns/internal/providers"
+	"github.com/GameplanePanel/gameplane/dns/internal/providers/rrset"
 )
 
 // KeyAPIToken is the credentials Secret key of the Cloudflare API token. The
@@ -67,13 +69,13 @@ var _ providers.Provider = (*Client)(nil)
 // New builds the Client for the zone origin (FQDN) from the credentials Secret
 // data. Errors name the missing key, never its value.
 func New(origin string, creds map[string][]byte) (*Client, error) {
-	origin = fqdn(origin)
+	origin = dnsname.Canonical(origin)
 	if origin == "" {
 		return nil, errors.New("cloudflare: zone origin is empty")
 	}
 	token := strings.TrimSpace(string(creds[KeyAPIToken]))
 	if token == "" {
-		return nil, credentialsError("credentials secret has missing or invalid keys: " + KeyAPIToken)
+		return nil, providers.CredentialsError("credentials secret has missing or invalid keys: " + KeyAPIToken)
 	}
 	c := &Client{
 		origin:     origin,
@@ -98,7 +100,7 @@ func (c *Client) GetRecords(ctx context.Context) ([]managerapi.Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.groupRecords(all)
+	return rrset.Group(all, c.origin, nil)
 }
 
 // PutRecords implements providers.Provider. Each named set is deleted and then
@@ -204,7 +206,7 @@ func (c *Client) call(op func() error) (err error) {
 // Values that do not parse for their type are invalid requests.
 func (c *Client) rr(r managerapi.Record, data string) (libdns.Record, error) {
 	typ := strings.ToUpper(r.Type)
-	name := strings.TrimRight(fqdn(r.Name), ".")
+	name := strings.TrimRight(dnsname.Canonical(r.Name), ".")
 	if name != c.origin && !strings.HasSuffix(name, "."+c.origin) {
 		return nil, &managerapi.Error{Code: managerapi.CodeInvalidRequest, Message: "record name is outside the zone"}
 	}
@@ -231,31 +233,6 @@ func (c *Client) rr(r managerapi.Record, data string) (libdns.Record, error) {
 	return rec, nil
 }
 
-func (c *Client) groupRecords(all []libdns.Record) ([]managerapi.Record, error) {
-	var order []setKey
-	sets := map[setKey]*managerapi.Record{}
-	for _, rec := range all {
-		rr := rec.RR()
-		k := keyOf(libdns.AbsoluteName(rr.Name, c.origin), rr.Type)
-		set, ok := sets[k]
-		if !ok {
-			ttl, err := ttlSeconds(rr.TTL)
-			if err != nil {
-				return nil, err
-			}
-			set = &managerapi.Record{Name: k.name, Type: k.typ, TTL: ttl}
-			sets[k] = set
-			order = append(order, k)
-		}
-		set.Values = append(set.Values, rr.Data)
-	}
-	out := make([]managerapi.Record, 0, len(order))
-	for _, k := range order {
-		out = append(out, *sets[k])
-	}
-	return out, nil
-}
-
 // setKey identifies a record set by lower-case name and upper-case type.
 type setKey struct {
 	name string
@@ -263,7 +240,7 @@ type setKey struct {
 }
 
 func keyOf(name, typ string) setKey {
-	return setKey{name: fqdn(name), typ: strings.ToUpper(typ)}
+	return setKey{name: dnsname.Canonical(name), typ: strings.ToUpper(typ)}
 }
 
 // selectRecords returns the library records that belong to the named sets. A
@@ -299,20 +276,6 @@ func selectRecords(all []libdns.Record, sets []managerapi.Record, origin string)
 		}
 	}
 	return out
-}
-
-// fqdn lower-cases a name and drops a trailing dot.
-func fqdn(name string) string {
-	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
-}
-
-// ttlSeconds converts a TTL to whole seconds, refusing values an int32 cannot hold.
-func ttlSeconds(d time.Duration) (int, error) {
-	secs := int64(d / time.Second)
-	if secs < 0 || secs > math.MaxInt32 {
-		return 0, fmt.Errorf("cloudflare: TTL %d seconds is out of range", secs)
-	}
-	return int(secs), nil
 }
 
 // statusDoer is the library's HTTP client. It turns every error status into a
@@ -402,8 +365,4 @@ func classify(err error) error {
 		return &managerapi.Error{Code: managerapi.CodeZoneNotFound, Message: "zone not found, or the token cannot read zones"}
 	}
 	return &managerapi.Error{Code: managerapi.CodeProviderError, Message: "the Cloudflare API request failed"}
-}
-
-func credentialsError(msg string) error {
-	return &managerapi.Error{Code: managerapi.CodeCredentialsRejected, Message: msg}
 }

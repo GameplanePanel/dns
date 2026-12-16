@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/GameplanePanel/gameplane/dns/internal/crd"
+	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
 )
 
@@ -103,8 +104,6 @@ func (h *Hub) checkZone(ctx context.Context, z *crd.DNSZone, m managerapi.Manage
 		h.mu.Lock()
 		h.checked[name] = checkKey{generation: z.Generation, annotation: z.Annotations[testAnnotation]}
 		h.mu.Unlock()
-	}
-	if cerr == nil {
 		h.noteSuccess(z.Spec.Zone)
 	} else {
 		h.noteFailure(z.Spec.Zone, cerr)
@@ -249,7 +248,7 @@ func (h *Hub) markChanged(apexes ...string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, apex := range apexes {
-		h.changed[normalizeName(apex)] = true
+		h.changed[dnsname.Canonical(apex)] = true
 	}
 }
 
