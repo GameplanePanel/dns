@@ -17,8 +17,9 @@ import (
 
 // Group returns one record set per name and type, in the order each set first
 // appears in recs. Names become canonical FQDNs inside origin and types upper
-// case. The TTL of a set is the TTL of its first record. value, when not nil,
-// rewrites each record's data (for example to drop a provider's trailing dot).
+// case. The TTL of a set is the TTL of its first record; every record's TTL is
+// checked, so one out of range fails the call. value, when not nil, rewrites
+// each record's data (for example to drop a provider's trailing dot).
 func Group(recs []libdns.Record, origin string, value func(typ, data string) string) ([]managerapi.Record, error) {
 	type setID struct{ name, typ string }
 	var order []setID
@@ -26,12 +27,12 @@ func Group(recs []libdns.Record, origin string, value func(typ, data string) str
 	for _, rec := range recs {
 		rr := rec.RR()
 		id := setID{name: dnsname.Canonical(libdns.AbsoluteName(rr.Name, origin)), typ: strings.ToUpper(rr.Type)}
+		ttl, err := TTLSeconds(rr.TTL)
+		if err != nil {
+			return nil, fmt.Errorf("%s %s: %w", id.name, id.typ, err)
+		}
 		set, ok := sets[id]
 		if !ok {
-			ttl, err := TTLSeconds(rr.TTL)
-			if err != nil {
-				return nil, err
-			}
 			set = &managerapi.Record{Name: id.name, Type: id.typ, TTL: ttl}
 			sets[id] = set
 			order = append(order, id)
