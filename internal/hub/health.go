@@ -22,6 +22,9 @@ type managerHealth struct {
 	unreachable  bool
 	// instance is the process identifier the manager last reported.
 	instance string
+	// recovering is set while a recovery (see recoverManager) is owed: it
+	// stays set when the recovery fails, so the next answer retries it.
+	recovering bool
 }
 
 func (h *Hub) healthOf(name string) *managerHealth {
@@ -42,6 +45,7 @@ func (h *Hub) healthOf(name string) *managerHealth {
 // sent again, and the record sets that are not Published are requeued. The
 // same recovery runs when a manager reports a new process instance, so a
 // restart shorter than the grace period still gets its hosted content back.
+// A recovery that fails runs again on every later answer until it succeeds.
 func (h *Hub) CheckHealth(ctx context.Context) error {
 	var errs []error
 	for name, r := range h.pollHealth(ctx) {
@@ -58,8 +62,13 @@ func (h *Hub) CheckHealth(ctx context.Context) error {
 			st.failingSince = time.Time{}
 			st.unreachable = false
 			if wasDown || restarted {
+				st.recovering = true
+			}
+			if st.recovering {
 				if rerr := h.recoverManager(ctx, name); rerr != nil {
 					errs = append(errs, rerr)
+				} else {
+					st.recovering = false
 				}
 			}
 			continue
