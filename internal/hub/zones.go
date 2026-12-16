@@ -20,7 +20,7 @@ import (
 
 // testAnnotation, when changed on a DNSZone, makes the hub run the write test
 // again (contracts/crds.md).
-const testAnnotation = "gameplane.local/dns-test"
+const testAnnotation = crd.TestAnnotation
 
 // zoneRecheckAfter is how soon a zone whose check failed is tried again.
 var zoneRecheckAfter = ctrl.Result{RequeueAfter: notPublishedRequeue}

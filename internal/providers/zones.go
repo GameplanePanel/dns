@@ -30,6 +30,9 @@ type Zones struct {
 	// Build returns the provider for the zone FQDN origin from the Secret data.
 	// Build errors that are *managerapi.Error reach the hub unchanged.
 	Build func(origin string, creds map[string][]byte) (Provider, error)
+	// Cache, when set, reuses opened providers and their record lists (see
+	// Cache). Nil opens every zone afresh on every call.
+	Cache *Cache
 }
 
 // find returns the DNSZone for zone, or nil when there is none. The hub names
@@ -72,6 +75,12 @@ func (z *Zones) Open(ctx context.Context, zone string) (Provider, error) {
 	if ref == "" {
 		return nil, &managerapi.Error{Code: managerapi.CodeCredentialsRejected, Message: "zone has no credentials secret"}
 	}
+	cacheKey, key := dnsname.Canonical(zone), openKeyOf(dz)
+	if z.Cache != nil {
+		if p, ok := z.Cache.provider(cacheKey, key); ok {
+			return p, nil
+		}
+	}
 	var sec corev1.Secret
 	if err := z.Secrets.Get(ctx, client.ObjectKey{Namespace: z.Namespace, Name: ref}, &sec); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -85,6 +94,9 @@ func (z *Zones) Open(ctx context.Context, zone string) (Provider, error) {
 	p, err := z.Build(dz.Spec.Zone, sec.Data)
 	if err != nil {
 		return nil, fmt.Errorf("build provider: %w", err)
+	}
+	if z.Cache != nil {
+		return z.Cache.store(cacheKey, key, p), nil
 	}
 	return p, nil
 }
@@ -128,6 +140,10 @@ func (z *Zones) DeleteCredentials(ctx context.Context, zone string) error {
 		return nil
 	}
 	target := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: sec.Namespace, Name: sec.Name}}
+	if z.Cache != nil {
+		// The zone is going away: forget its provider and records.
+		z.Cache.evict(dnsname.Canonical(zone))
+	}
 	if err := z.SecretWriter.Delete(ctx, target, client.Preconditions{UID: &sec.UID}); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil

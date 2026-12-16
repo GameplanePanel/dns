@@ -38,6 +38,13 @@ const (
 	// keyRefreshInterval is how often the zone manager reloads its TSIG Secrets.
 	keyRefreshInterval = 30 * time.Second
 
+	// A provider manager reuses a zone's provider (and so its credentials)
+	// for providerCacheTTL, and the zone's record list for the read calls for
+	// readCacheTTL: long enough to serve every read of one hub reconcile from
+	// one download (see providers.Cache).
+	providerCacheTTL = time.Minute
+	readCacheTTL     = 5 * time.Second
+
 	// Hub listener limits. A request body (at most 8 MiB of hosted zone
 	// content) must arrive within readTimeout; idle keep-alive connections
 	// are closed after idleTimeout.
@@ -185,6 +192,7 @@ func serveProvider(ctx context.Context, cfg config) error {
 		Build: func(origin string, creds map[string][]byte) (providers.Provider, error) {
 			return buildProvider(cfg.provider, origin, creds)
 		},
+		Cache: &providers.Cache{ProviderTTL: providerCacheTTL, ReadTTL: readCacheTTL},
 	}
 	handler := managerapi.NewHandler(providers.WithCredentialCleanup(providers.ManagerFor(cfg.provider, Version, zones.Open, nil), zones))
 	return runHubListener(ctx, cfg, mgr, handler)
