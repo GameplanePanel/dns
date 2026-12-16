@@ -33,7 +33,7 @@ type Cache struct {
 	mu      sync.Mutex
 	entries map[string]*cacheEntry
 	// evictions counts the evictions of each zone, so that a provider built
-	// before an eviction is not cached after it (see epoch and storeIf).
+	// before an eviction is not cached after it (see epoch and store).
 	evictions map[string]uint64
 }
 
@@ -53,6 +53,8 @@ type openKey struct {
 	generation int64
 	secretRef  string
 	test       string
+	// evictions is the zone's eviction count when the open began.
+	evictions uint64
 }
 
 func (c *Cache) now() time.Time {
@@ -81,14 +83,17 @@ func (c *Cache) provider(zone string, key openKey) (Provider, bool) {
 
 // store caches p as the provider of zone, built from key, and returns the
 // caching wrapper to use.
+//
+// When zone was evicted since key.evictions was read, p was built from
+// credentials that may have been rejected meanwhile: it is returned uncached,
+// so it serves only the call that built it and the next call reads the Secret
+// again.
 func (c *Cache) store(zone string, key openKey, p Provider) Provider {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.storeLocked(zone, key, p)
-}
-
-// storeLocked is store with c.mu held.
-func (c *Cache) storeLocked(zone string, key openKey, p Provider) Provider {
+	if c.evictions[zone] != key.evictions {
+		return p
+	}
 	if c.entries == nil {
 		c.entries = map[string]*cacheEntry{}
 	}
@@ -108,24 +113,11 @@ func (c *Cache) evict(zone string) {
 	c.evictions[zone]++
 }
 
-// epoch returns the eviction count of zone, to pass to storeIf.
+// epoch returns the eviction count of zone, for openKey.evictions.
 func (c *Cache) epoch(zone string) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.evictions[zone]
-}
-
-// storeIf caches p like store, unless zone was evicted since epoch was read:
-// p was then built from credentials that may have been rejected meanwhile, so
-// it serves only the call that built it and the next call reads the Secret
-// again.
-func (c *Cache) storeIf(zone string, key openKey, p Provider, epoch uint64) Provider {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.evictions[zone] != epoch {
-		return p
-	}
-	return c.storeLocked(zone, key, p)
 }
 
 // cachedRecords returns the records of zone read less than ReadTTL ago by
