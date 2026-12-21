@@ -12,6 +12,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/GameplanePanel/gameplane/dns/internal/crd"
 	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
@@ -196,6 +197,12 @@ func (h *Hub) finalizeZone(ctx context.Context, z *crd.DNSZone) error {
 		return fmt.Errorf("remove finalizer from dns zone %s: %w", z.Name, err)
 	}
 	h.forgetCheck(z.Name)
+	// The backoff of a removed zone must not hold back one connected later
+	// under the same domain. The memo of a hosted zone is kept on purpose: the
+	// zone manager and the secondaries still know its serial, so a zone
+	// connected again has to continue from it.
+	h.noteSuccess(z.Spec.Zone)
+	h.noteSuccess(countGate(z.Spec.Zone))
 	return nil
 }
 
@@ -280,8 +287,8 @@ func (h *Hub) markChanged(apexes ...string) {
 // from the manager, like the count the zone check records. Only a change
 // refreshes a zone, so the zone status patch, which requeues the zone's record
 // sets, does not start a loop: those reconciles write nothing. A zone whose
-// refresh fails stays marked and is tried again after the next change or
-// reconcile.
+// refresh fails, or that is inside a backoff window, stays marked and is tried
+// again after the next reconcile or by the refresh loop (see SetupWithManager).
 func (h *Hub) refreshChangedZones(ctx context.Context) error {
 	h.mu.Lock()
 	apexes := make([]string, 0, len(h.changed))
@@ -306,8 +313,11 @@ func (h *Hub) refreshChangedZones(ctx context.Context) error {
 		if z == nil || z.Spec.Kind != crd.ZoneKindProvider {
 			continue
 		}
-		if err := h.refreshProviderZone(ctx, z); err != nil {
+		done, err := h.refreshProviderZone(ctx, z)
+		if !done {
 			h.markChanged(apex)
+		}
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -315,22 +325,42 @@ func (h *Hub) refreshChangedZones(ctx context.Context) error {
 }
 
 // refreshProviderZone counts the records this cluster owns in provider zone z
-// and writes the count and the sync time to the zone status.
-func (h *Hub) refreshProviderZone(ctx context.Context, z *crd.DNSZone) error {
-	m, err := h.managerFor(z)
-	if err != nil {
-		return err
+// and writes the count and the sync time to the zone status. done is false when
+// the zone still needs a refresh. A count that cannot be read is logged and not
+// returned: the provider's trouble with one zone must not fail the reconcile of
+// a record set, which may not even use that zone. Such a failure opens a backoff
+// window for the count only, so the zone's records are still written.
+func (h *Hub) refreshProviderZone(ctx context.Context, z *crd.DNSZone) (done bool, err error) {
+	countKey := countGate(z.Spec.Zone)
+	for _, key := range []string{z.Spec.Zone, countKey} {
+		if _, blocked := h.blocked(key); blocked {
+			return false, nil
+		}
 	}
+	m, merr := h.managerFor(z)
+	if merr != nil {
+		log.FromContext(ctx).Error(merr, "count owned records", "zone", z.Spec.Zone)
+		return false, nil
+	}
+	// The lock covers the status write too: refreshes run from the record set
+	// controller and from the refresh loop, and an older count must not be
+	// written over a newer one.
 	unlock := h.lockZone(z.Spec.Zone)
-	resp, err := m.Owned(ctx, z.Spec.Zone, h.cluster)
-	unlock()
-	if err != nil {
-		return fmt.Errorf("count owned records of %s: %w", z.Spec.Zone, err)
+	defer unlock()
+	resp, cerr := m.Owned(ctx, z.Spec.Zone, h.cluster)
+	if cerr != nil {
+		h.noteFailure(countKey, cerr)
+		log.FromContext(ctx).Error(cerr, "count owned records", "zone", z.Spec.Zone)
+		return false, nil
 	}
+	h.noteSuccess(countKey)
 	now := metav1.NewTime(h.now())
 	owned := countInt32(len(resp.Records))
-	return h.patchZoneStatus(ctx, z.Name, func(s *crd.DNSZoneStatus) {
+	if err := h.patchZoneStatus(ctx, z.Name, func(s *crd.DNSZoneStatus) {
 		s.OwnedRecords = owned
 		s.LastSyncTime = &now
-	})
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
 }

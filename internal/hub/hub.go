@@ -68,10 +68,14 @@ type Hub struct {
 
 	mu        sync.Mutex
 	zoneLocks map[string]*sync.Mutex
-	gates     map[string]*gate
-	hosted    map[string]hostedMemo
-	checked   map[string]checkKey
-	health    map[string]*managerHealth
+	// gates holds the backoff state per zone, and per countGate(zone).
+	gates  map[string]*gate
+	hosted map[string]hostedMemo
+	// unconfirmed holds, per hosted zone, the last content sent whose answer
+	// was lost (see numberHosted).
+	unconfirmed map[string]hostedMemo
+	checked     map[string]checkKey
+	health      map[string]*managerHealth
 	// changed holds the provider zones a record was written to or deleted
 	// from since their status was last refreshed (see refreshChangedZones).
 	changed map[string]bool
@@ -94,18 +98,19 @@ func New(o Options) (*Hub, error) {
 		managers[k] = v
 	}
 	return &Hub{
-		c:         o.Client,
-		namespace: o.Namespace,
-		cluster:   o.ClusterID,
-		managers:  managers,
-		now:       now,
-		kick:      make(chan event.GenericEvent, 256),
-		zoneLocks: map[string]*sync.Mutex{},
-		gates:     map[string]*gate{},
-		hosted:    map[string]hostedMemo{},
-		checked:   map[string]checkKey{},
-		health:    map[string]*managerHealth{},
-		changed:   map[string]bool{},
+		c:           o.Client,
+		namespace:   o.Namespace,
+		cluster:     o.ClusterID,
+		managers:    managers,
+		now:         now,
+		kick:        make(chan event.GenericEvent, 256),
+		zoneLocks:   map[string]*sync.Mutex{},
+		gates:       map[string]*gate{},
+		hosted:      map[string]hostedMemo{},
+		unconfirmed: map[string]hostedMemo{},
+		checked:     map[string]checkKey{},
+		health:      map[string]*managerHealth{},
+		changed:     map[string]bool{},
 	}, nil
 }
 

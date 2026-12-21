@@ -17,8 +17,9 @@ import (
 	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
 )
 
-// SetupWithManager registers the record set and zone controllers and the
-// health loop with mgr. The hub never watches Secrets.
+// SetupWithManager registers the record set and zone controllers, the health
+// loop and the loop that retries owed zone count refreshes with mgr. The hub
+// never watches Secrets.
 func (h *Hub) SetupWithManager(mgr ctrl.Manager) error {
 	if err := ctrl.NewControllerManagedBy(mgr).
 		Named("dns-record-set").
@@ -38,7 +39,17 @@ func (h *Hub) SetupWithManager(mgr ctrl.Manager) error {
 		})); err != nil {
 		return err
 	}
-	return mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+	if err := mgr.Add(everyHealthInterval("dns manager health check", h.CheckHealth)); err != nil {
+		return err
+	}
+	// A loop of its own, so a slow count cannot delay the health checks.
+	return mgr.Add(everyHealthInterval("refresh dns zone record counts", h.refreshChangedZones))
+}
+
+// everyHealthInterval returns a runnable that calls run every healthInterval
+// until the manager stops, and logs its errors under what.
+func everyHealthInterval(what string, run func(context.Context) error) manager.RunnableFunc {
+	return func(ctx context.Context) error {
 		t := time.NewTicker(healthInterval)
 		defer t.Stop()
 		for {
@@ -46,12 +57,12 @@ func (h *Hub) SetupWithManager(mgr ctrl.Manager) error {
 			case <-ctx.Done():
 				return nil
 			case <-t.C:
-				if err := h.CheckHealth(ctx); err != nil {
-					log.FromContext(ctx).Error(err, "dns manager health check")
+				if err := run(ctx); err != nil {
+					log.FromContext(ctx).Error(err, what)
 				}
 			}
 		}
-	}))
+	}
 }
 
 // mapZoneToSets requeues every record set that publishes into the zone that
