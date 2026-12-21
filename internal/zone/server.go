@@ -40,13 +40,24 @@ func NewServer(zones client.Reader, store *Store, keys *Keyring, log *slog.Logge
 	return &Server{zones: zones, store: store, keys: keys, log: log}
 }
 
+// headerResponseBit is the QR bit of the DNS header, set on responses.
+const headerResponseBit = 1 << 15
+
+// acceptMessage accepts every well-formed request so that ServeDNS refuses and
+// logs it; the library default drops some opcodes with NOTIMP before the
+// handler. Responses get no answer: a REFUSED reply is itself a response, so
+// two servers could answer each other forever.
+func acceptMessage(h dns.Header) dns.MsgAcceptAction {
+	if h.Bits&headerResponseBit != 0 {
+		return dns.MsgIgnore
+	}
+	return dns.MsgAccept
+}
+
 // Serve listens on addr over UDP and TCP until ctx is done.
 func (s *Server) Serve(ctx context.Context, addr string) error {
-	// Accept every well-formed message so that ServeDNS refuses and logs it;
-	// the library default drops some opcodes with NOTIMP before the handler.
-	accept := func(dns.Header) dns.MsgAcceptAction { return dns.MsgAccept }
-	udp := &dns.Server{Addr: addr, Net: "udp", Handler: s, TsigProvider: s.keys, MsgAcceptFunc: accept}
-	tcp := &dns.Server{Addr: addr, Net: "tcp", Handler: s, TsigProvider: s.keys, MsgAcceptFunc: accept}
+	udp := &dns.Server{Addr: addr, Net: "udp", Handler: s, TsigProvider: s.keys, MsgAcceptFunc: acceptMessage}
+	tcp := &dns.Server{Addr: addr, Net: "tcp", Handler: s, TsigProvider: s.keys, MsgAcceptFunc: acceptMessage}
 	errs := make(chan error, 2)
 	go func() { errs <- udp.ListenAndServe() }()
 	go func() { errs <- tcp.ListenAndServe() }()
@@ -136,6 +147,9 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 			m.SetReply(r)
 			m.Truncated = true
 			m.Authoritative = true
+			// RFC 8945: the reply to a signed request is signed. A secondary
+			// drops an unsigned one and never retries over TCP.
+			m.SetTsig(tsig.Hdr.Name, tsig.Algorithm, tsig.Fudge, time.Now().Unix())
 			s.write(w, m)
 			return
 		}
@@ -212,11 +226,15 @@ func (s *Server) write(w dns.ResponseWriter, m *dns.Msg) {
 }
 
 // refuse answers REFUSED and logs the reason. It names the source, the query
-// and the reason, never key material.
+// and the reason, never key material. The reply is signed when the request had
+// a valid TSIG (RFC 8945).
 func (s *Server) refuse(w dns.ResponseWriter, r *dns.Msg, src, name, qtype, reason string) {
 	s.log.Warn("DNS request refused", "source", src, "name", name, "type", qtype, "reason", reason)
 	m := new(dns.Msg)
 	m.SetRcode(r, dns.RcodeRefused)
+	if tsig := r.IsTsig(); tsig != nil && w.TsigStatus() == nil {
+		m.SetTsig(tsig.Hdr.Name, tsig.Algorithm, tsig.Fudge, time.Now().Unix())
+	}
 	s.write(w, m)
 }
 

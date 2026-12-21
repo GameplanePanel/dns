@@ -121,17 +121,24 @@ func RecordRRs(apex string, r managerapi.Record) ([]dns.RR, error) {
 	return out, nil
 }
 
-// txtChunks splits a TXT value into strings of at most 255 bytes.
+// txtChunks splits a TXT value into strings of at most 255 bytes on the wire.
+// The library reads a backslash in dns.TXT.Txt as the start of an escape, so
+// each backslash is doubled, after the split so that no escape is cut in two.
 func txtChunks(v string) []string {
 	if v == "" {
 		return []string{""}
 	}
 	var out []string
 	for len(v) > maxTXTChunk {
-		out = append(out, v[:maxTXTChunk])
+		out = append(out, escapeTXT(v[:maxTXTChunk]))
 		v = v[maxTXTChunk:]
 	}
-	return append(out, v)
+	return append(out, escapeTXT(v))
+}
+
+// escapeTXT writes s so that the library puts exactly its bytes on the wire.
+func escapeTXT(s string) string {
+	return strings.ReplaceAll(s, `\`, `\\`)
 }
 
 // nsRRs returns the apex NS records.
@@ -146,8 +153,8 @@ func nsRRs(apex string, names []string) []dns.RR {
 	return out
 }
 
-// ValidateContent checks a full zone content without building the RRs twice.
-// It is the check PutHosted runs before it stores anything.
+// ValidateContent checks a full zone content, building the RRs of each record
+// to do so. It is the check PutHosted runs before it stores anything.
 func ValidateContent(apex string, hz managerapi.HostedZone) error {
 	if dnsname.Canonical(apex) == "" {
 		return invalid("zone name is empty")
