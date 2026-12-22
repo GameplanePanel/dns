@@ -71,7 +71,9 @@ func (a *adapter) Health(context.Context) (managerapi.HealthResponse, error) {
 }
 
 // CheckZone implements managerapi.Manager: it creates a probe TXT record and
-// deletes it again, which proves both write and delete access.
+// deletes it again, which proves both write and delete access, then reads the
+// zone once. Every later call reads the zone, so credentials that may write but
+// not read (a TSIG key without zone transfer) must not pass.
 func (a *adapter) CheckZone(ctx context.Context, zone string) (managerapi.CheckResponse, error) {
 	p, err := a.openZone(ctx, zone)
 	if err != nil {
@@ -89,6 +91,9 @@ func (a *adapter) CheckZone(ctx context.Context, zone string) (managerapi.CheckR
 	}
 	if err := p.DeleteRecords(ctx, []managerapi.Record{{Name: name, Type: "TXT"}}); err != nil {
 		return managerapi.CheckResponse{}, a.protocolError("delete check record", err)
+	}
+	if _, err := freshRecords(ctx, p); err != nil {
+		return managerapi.CheckResponse{}, a.protocolError("read records", err)
 	}
 	return managerapi.CheckResponse{OK: true}, nil
 }

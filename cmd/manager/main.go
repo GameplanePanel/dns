@@ -214,17 +214,35 @@ func serveZone(ctx context.Context, cfg config) error {
 	dnsServer := zone.NewServer(mgr.GetClient(), store, keys, log)
 
 	background := []func(context.Context) error{
-		func(ctx context.Context) error {
+		afterCacheSync(mgr.GetCache(), func(ctx context.Context) error {
 			keys.Run(ctx, mgr.GetClient(), mgr.GetAPIReader(), cfg.namespace, keyRefreshInterval, func(err error) {
 				log.Error("reload TSIG secrets", "error", err)
 			})
 			return nil
-		},
+		}),
 		func(ctx context.Context) error {
 			return dnsServer.Serve(ctx, cfg.dnsListen)
 		},
 	}
 	return runHubListener(ctx, cfg, mgr, managerapi.NewHandler(zm), background...)
+}
+
+// cacheSyncer is the part of the controller cache that afterCacheSync needs.
+type cacheSyncer interface {
+	WaitForCacheSync(ctx context.Context) bool
+}
+
+// afterCacheSync runs fn once the cache has started. The services start next to
+// the controller manager, and a read through the cache fails until it has
+// started: the first key load would fail and only be retried a full
+// keyRefreshInterval later. The wait only fails when ctx ends.
+func afterCacheSync(cache cacheSyncer, fn func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if !cache.WaitForCacheSync(ctx) {
+			return nil
+		}
+		return fn(ctx)
+	}
 }
 
 // runHubListener starts the controller cache, the hub protocol over mTLS and any

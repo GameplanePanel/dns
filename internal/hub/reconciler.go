@@ -63,12 +63,15 @@ func (h *Hub) ReconcileRecordSet(ctx context.Context, key types.NamespacedName) 
 
 	// Records that left the spec are withdrawn from their provider zone.
 	for _, old := range rs.Status.Records {
-		if wanted[recKey(old.Name, old.Type)] {
+		z := findZone(zones, old.Zone)
+		if z != nil && z.Spec.Kind == crd.ZoneKindHosted {
+			// Hosted content is rebuilt without the record below. The zone is
+			// named here too, because no record left in the spec may route to
+			// it any more: the last one was removed or now has another zone.
+			hostedZones[z.Spec.Zone] = true
 			continue
 		}
-		z := findZone(zones, old.Zone)
-		if z == nil || z.Spec.Kind == crd.ZoneKindHosted {
-			// Hosted content is rebuilt without the record below.
+		if z == nil || wanted[recKey(old.Name, old.Type)] {
 			continue
 		}
 		st, err := h.withdrawStatus(ctx, sets, ref, z, old)
@@ -87,7 +90,8 @@ func (h *Hub) ReconcileRecordSet(ctx context.Context, key types.NamespacedName) 
 			return ctrl.Result{}, err
 		}
 		for k, v := range res {
-			hostedByKey[k] = v
+			// A set can have records in several hosted zones.
+			hostedByKey[k] = append(hostedByKey[k], v...)
 		}
 	}
 	out = mergeHosted(out, hostedByKey[key], hostedZones)

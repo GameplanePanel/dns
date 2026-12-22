@@ -23,10 +23,10 @@ This is its own Go module, outside Gameplane's `go.work`:
 
 ```sh
 go build ./...          # inside a Gameplane checkout: GOWORK=off go build ./...
-go test -race ./...
 ```
 
-CI (`.github/workflows/ci.yaml`) runs Gameplane's shared `go-component.yaml`
+That compile check is the only one to run locally: tests, lint and coverage run
+in CI. CI (`.github/workflows/ci.yaml`) runs Gameplane's shared `go-component.yaml`
 workflow: lint, race tests with the `.testcoverage.yml` gate, govulncheck and the
 two image builds. The images are built and published from the Gameplane repository
 root (`make image-dns-hub`, `make image-dns-manager`), because the Dockerfiles copy

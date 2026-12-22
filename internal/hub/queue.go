@@ -28,6 +28,11 @@ type gate struct {
 	next     time.Time
 }
 
+// countGate names the gate of zone's owned record count. It is apart from the
+// zone's own gate, because a failed count says nothing about the records and
+// must not hold back their writes. No domain name contains the separator.
+func countGate(zone string) string { return "count|" + zone }
+
 // blocked reports whether zone is inside its backoff window, and how long it
 // has left.
 func (h *Hub) blocked(zone string) (time.Duration, bool) {

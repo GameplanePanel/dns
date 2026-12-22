@@ -254,8 +254,7 @@ func (c *Client) deleteSet(ctx context.Context, r managerapi.Record) error {
 
 // zoneOrGone returns nil when the zone exists and zone_not_found otherwise.
 func (c *Client) zoneOrGone(ctx context.Context) error {
-	err := c.do(ctx, http.MethodGet, c.zonePath(), nil, nil)
-	return err
+	return c.do(ctx, http.MethodGet, c.zonePath(), nil, nil)
 }
 
 // waitAction polls an asynchronous action until it succeeds or fails.

@@ -3,6 +3,7 @@ package managerapi
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 )
@@ -14,8 +15,9 @@ const (
 
 // NewHandler serves the protocol routes of contracts/manager-api.md for m.
 // Errors from m are written as JSON *Error bodies with the status from
-// statusFor. Errors that are not *Error become a generic provider_error, so
-// provider messages that could carry credentials are never echoed.
+// statusFor. Errors that are not *Error are logged and become a generic
+// provider_error, so provider messages that could carry credentials are never
+// echoed.
 func NewHandler(m Manager) http.Handler {
 	h := &handler{m: m}
 	mux := http.NewServeMux()
@@ -36,33 +38,33 @@ type handler struct {
 
 func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	out, err := h.m.Health(r.Context())
-	respond(w, out, err)
+	respond(w, r, out, err)
 }
 
 func (h *handler) check(w http.ResponseWriter, r *http.Request) {
 	out, err := h.m.CheckZone(r.Context(), r.PathValue("zone"))
-	respond(w, out, err)
+	respond(w, r, out, err)
 }
 
 func (h *handler) records(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("name")
 	recordType := r.URL.Query().Get("type")
 	if name == "" || recordType == "" {
-		writeError(w, &Error{Code: CodeInvalidRequest, Message: "name and type query parameters are required"})
+		writeError(w, r, &Error{Code: CodeInvalidRequest, Message: "name and type query parameters are required"})
 		return
 	}
 	out, err := h.m.Records(r.Context(), r.PathValue("zone"), name, recordType)
-	respond(w, out, err)
+	respond(w, r, out, err)
 }
 
 func (h *handler) owned(w http.ResponseWriter, r *http.Request) {
 	cluster := r.URL.Query().Get("cluster")
 	if cluster == "" {
-		writeError(w, &Error{Code: CodeInvalidRequest, Message: "cluster query parameter is required"})
+		writeError(w, r, &Error{Code: CodeInvalidRequest, Message: "cluster query parameter is required"})
 		return
 	}
 	out, err := h.m.Owned(r.Context(), r.PathValue("zone"), cluster)
-	respond(w, out, err)
+	respond(w, r, out, err)
 }
 
 func (h *handler) putRecord(w http.ResponseWriter, r *http.Request) {
@@ -71,11 +73,11 @@ func (h *handler) putRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Record.Name == "" || req.Record.Type == "" || req.Marker == "" {
-		writeError(w, &Error{Code: CodeInvalidRequest, Message: "record name, record type and marker are required"})
+		writeError(w, r, &Error{Code: CodeInvalidRequest, Message: "record name, record type and marker are required"})
 		return
 	}
 	out, err := h.m.PutRecord(r.Context(), r.PathValue("zone"), req)
-	respond(w, out, err)
+	respond(w, r, out, err)
 }
 
 func (h *handler) deleteRecord(w http.ResponseWriter, r *http.Request) {
@@ -84,11 +86,11 @@ func (h *handler) deleteRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Name == "" || req.Type == "" || req.Marker == "" {
-		writeError(w, &Error{Code: CodeInvalidRequest, Message: "name, type and marker are required"})
+		writeError(w, r, &Error{Code: CodeInvalidRequest, Message: "name, type and marker are required"})
 		return
 	}
 	if err := h.m.DeleteRecord(r.Context(), r.PathValue("zone"), req); err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -97,11 +99,11 @@ func (h *handler) deleteRecord(w http.ResponseWriter, r *http.Request) {
 func (h *handler) deleteCredentials(w http.ResponseWriter, r *http.Request) {
 	d, ok := h.m.(CredentialsDeleter)
 	if !ok {
-		writeError(w, &Error{Code: CodeNotSupported, Message: "this manager does not delete credentials"})
+		writeError(w, r, &Error{Code: CodeNotSupported, Message: "this manager does not delete credentials"})
 		return
 	}
 	if err := d.DeleteCredentials(r.Context(), r.PathValue("zone")); err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -113,7 +115,7 @@ func (h *handler) putHosted(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.m.PutHosted(r.Context(), r.PathValue("zone"), content)
-	respond(w, out, err)
+	respond(w, r, out, err)
 }
 
 // statusFor maps a protocol error code to its HTTP status.
@@ -138,17 +140,20 @@ func statusFor(code string) int {
 	}
 }
 
-func respond(w http.ResponseWriter, body any, err error) {
+func respond(w http.ResponseWriter, r *http.Request, body any, err error) {
 	if err != nil {
-		writeError(w, err)
+		writeError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, body)
 }
 
-func writeError(w http.ResponseWriter, err error) {
+func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	e, ok := asError(err)
 	if !ok {
+		// The caller only gets a fixed message, so this log line is the one
+		// place that keeps the cause.
+		slog.Error("manager call failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		e = &Error{Code: CodeProviderError, Message: "provider request failed"}
 	}
 	if e.Code == CodeRateLimited && e.RetryAfterSeconds > 0 {
@@ -170,10 +175,10 @@ func decodeBody(w http.ResponseWriter, r *http.Request, limit int64, v any) bool
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeError(w, &Error{Code: CodeBodyTooLarge, Message: "request body too large"})
+			writeError(w, r, &Error{Code: CodeBodyTooLarge, Message: "request body too large"})
 			return false
 		}
-		writeError(w, &Error{Code: CodeInvalidRequest, Message: "request body is not valid JSON for this route"})
+		writeError(w, r, &Error{Code: CodeInvalidRequest, Message: "request body is not valid JSON for this route"})
 		return false
 	}
 	return true

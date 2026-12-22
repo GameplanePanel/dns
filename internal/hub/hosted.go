@@ -25,11 +25,29 @@ func (h *Hub) getMemo(apex string) (hostedMemo, bool) {
 	return m, ok
 }
 
-// setMemo remembers the content just sent to a hosted zone.
+// setMemo remembers the content a hosted zone's manager just accepted. It
+// settles any earlier content whose answer was lost.
 func (h *Hub) setMemo(apex string, m hostedMemo) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.hosted[apex] = m
+	delete(h.unconfirmed, apex)
+}
+
+// getUnconfirmed returns the last content sent to a hosted zone whose answer
+// was lost, if no content was accepted since.
+func (h *Hub) getUnconfirmed(apex string) (hostedMemo, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	m, ok := h.unconfirmed[apex]
+	return m, ok
+}
+
+// setUnconfirmed remembers a content that was sent without getting an answer.
+func (h *Hub) setUnconfirmed(apex string, m hostedMemo) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.unconfirmed[apex] = m
 }
 
 // hostedMemo is the last zone content the hub sent to the zone manager, and
@@ -127,6 +145,51 @@ func (h *Hub) nextSerial(prev int64) int64 {
 	return prev + 1
 }
 
+// numberHosted gives content its serial and journal. prev is the content and
+// journal it follows (known is false when the hub does not have them), and
+// prevSerial the highest serial the hub knows was stored.
+//
+// The zone manager may or may not hold a content whose answer was lost, and it
+// refuses other content under the same serial. So that same content is sent
+// again as it was, and any other content gets a higher serial.
+//
+// Lost answers are remembered in memory only. On the first sync after a hub
+// start, the zone manager may therefore hold one content the hub does not know
+// of, under the serial that follows prevSerial. That serial is skipped.
+func (h *Hub) numberHosted(apex string, content managerapi.HostedZone, prevSerial int64, prev hostedMemo, known bool) (hostedMemo, error) {
+	lost, unsure := h.getUnconfirmed(apex)
+	if unsure && int64(lost.last.Serial) > prevSerial {
+		if contentEqual(lost.last, content) {
+			return lost, nil
+		}
+		prevSerial = int64(lost.last.Serial)
+	}
+	if !known && !unsure && prevSerial > 0 {
+		// nextSerial and not prevSerial+1: the lost content may have been the
+		// first one of a new day.
+		prevSerial = h.nextSerial(prevSerial)
+	}
+	serial := h.nextSerial(prevSerial)
+	if serial < 0 || serial > math.MaxUint32 {
+		return hostedMemo{}, fmt.Errorf("hosted zone %s: serial %d is outside the wire range", apex, serial)
+	}
+	content.Serial = wireUint32(serial)
+
+	// IXFR needs the previous content. Without it, when it is not certain
+	// which content the zone manager served last, or when the SOA or NS data
+	// changed, the journal restarts and transfers fall back to AXFR.
+	var journal []crd.JournalEntry
+	if known && !unsure && prev.last.SOA == content.SOA && slices.Equal(prev.last.NS, content.NS) {
+		journal = append(journal, prev.journal...)
+		journal = append(journal, journalEntry(serial, prev.last.Records, content.Records))
+		if n := len(journal); n > maxJournal {
+			journal = journal[n-maxJournal:]
+		}
+	}
+	content.Journal = wireJournal(journal)
+	return hostedMemo{last: content, journal: journal}, nil
+}
+
 // syncHosted sends the full content of hosted zone apex to its zone manager
 // when it changed, bumping the serial and extending the journal. It writes the
 // zone status and the status of every record set routed to the zone, and
@@ -192,7 +255,8 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 			s.Message = ""
 		})
 	}
-	if known && prevSerial != 0 && contentEqual(memo.last, content) {
+	_, unsure := h.getUnconfirmed(apex)
+	if known && !unsure && prevSerial != 0 && contentEqual(memo.last, content) {
 		// The zone manager already holds this content. A status that is
 		// behind it (its earlier write failed) is written again.
 		if z.Status.Serial < int64(memo.last.Serial) {
@@ -206,26 +270,15 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 		return statuses, nil
 	}
 
-	serial := h.nextSerial(prevSerial)
-	if serial < 0 || serial > math.MaxUint32 {
-		return nil, fmt.Errorf("hosted zone %s: serial %d is outside the wire range", apex, serial)
-	}
-	content.Serial = wireUint32(serial)
-
-	// IXFR needs the previous content. Without it, or when the SOA or NS data
-	// changed, the journal restarts and transfers fall back to AXFR.
-	var journal []crd.JournalEntry
-	if known && memo.last.SOA == content.SOA && slices.Equal(memo.last.NS, content.NS) {
-		journal = append(journal, prevJournal...)
-		journal = append(journal, journalEntry(serial, memo.last.Records, recs))
-		if n := len(journal); n > maxJournal {
-			journal = journal[n-maxJournal:]
-		}
-	}
-
-	content.Journal = wireJournal(journal)
-	resp, err := m.PutHosted(ctx, apex, content)
+	next, err := h.numberHosted(apex, content, prevSerial, hostedMemo{last: memo.last, journal: prevJournal}, known)
 	if err != nil {
+		return nil, err
+	}
+	resp, err := m.PutHosted(ctx, apex, next.last)
+	if err != nil {
+		if isUnreachable(err) {
+			h.setUnconfirmed(apex, next)
+		}
 		h.noteFailure(apex, err)
 		since := h.pendingSince(apex)
 		setStatuses(statuses, crd.RecordStatePending, "Pending: zone manager not accepting content since "+since.UTC().Format(time.RFC3339))
@@ -234,17 +287,17 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 		}
 		return statuses, fmt.Errorf("put hosted zone %s: %w", apex, err)
 	}
-	if resp.Serial != content.Serial {
-		return nil, fmt.Errorf("hosted zone %s: manager stored serial %d, want %d", apex, resp.Serial, content.Serial)
+	if resp.Serial != next.last.Serial {
+		return nil, fmt.Errorf("hosted zone %s: manager stored serial %d, want %d", apex, resp.Serial, next.last.Serial)
 	}
 	h.noteSuccess(apex)
 	// Remember the content as soon as the zone manager holds it, before the
 	// status write: if that write fails, the next sync still builds on this
 	// serial (a changed content gets a higher one, and the same content
 	// writes the status again), so no serial is ever reused.
-	h.setMemo(apex, hostedMemo{last: content, journal: journal})
+	h.setMemo(apex, next)
 
-	if err := saveStatus(serial, journal); err != nil {
+	if err := saveStatus(int64(next.last.Serial), next.journal); err != nil {
 		return statuses, err
 	}
 	now := metav1.NewTime(h.now())

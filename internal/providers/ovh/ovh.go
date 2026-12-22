@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 
 	"github.com/GameplanePanel/gameplane/dns/internal/dnsname"
 	"github.com/GameplanePanel/gameplane/dns/internal/managerapi"
+	"github.com/GameplanePanel/gameplane/dns/internal/owner"
 	"github.com/GameplanePanel/gameplane/dns/internal/providers"
 	"github.com/GameplanePanel/gameplane/dns/internal/providers/rrset"
 )
@@ -33,6 +36,9 @@ const (
 	// defaultRetryAfterSeconds is sent with rate_limited. go-ovh does not expose
 	// the Retry-After header of an error response, so a fixed back-off is used.
 	defaultRetryAfterSeconds = 60
+
+	// minTTL is the lowest TTL the library sends; it raises lower ones to it.
+	minTTL = 60
 
 	// recordRaceMessage is the fixed text for a 404 on one record id during a
 	// record operation. The record was listed, then gone before it was read or
@@ -55,6 +61,27 @@ type recordStore interface {
 type zoneAPI interface {
 	GetWithContext(ctx context.Context, url string, resType interface{}) error
 	PostWithContext(ctx context.Context, url string, reqBody, resType interface{}) error
+}
+
+// recordUpdater changes one stored record in place. The library has no call for
+// it, so a TTL change goes through the go-ovh client. It is apart from zoneAPI
+// because only the TTL update needs it; a zoneAPI without it keeps the TTLs.
+type recordUpdater interface {
+	PutWithContext(ctx context.Context, url string, reqBody, resType interface{}) error
+}
+
+var _ recordUpdater = (*goovh.Client)(nil)
+
+// storedRecord is the part of an OVH record the TTL update reads.
+type storedRecord struct {
+	FieldType string `json:"fieldType"`
+	SubDomain string `json:"subDomain"`
+	TTL       int64  `json:"ttl"`
+}
+
+// ttlUpdate is the body that changes only the TTL of a record.
+type ttlUpdate struct {
+	TTL int64 `json:"ttl"`
 }
 
 // Client is a providers.Provider for one zone on OVHcloud.
@@ -131,7 +158,7 @@ func (c *Client) GetRecords(ctx context.Context) ([]managerapi.Record, error) {
 	if err != nil {
 		return nil, c.apiError(ctx, err)
 	}
-	return rrset.Group(recs, c.origin, normalizeValue)
+	return rrset.Group(recs, c.origin, readValue)
 }
 
 // PutRecords implements providers.Provider: each named set is replaced by the
@@ -139,8 +166,15 @@ func (c *Client) GetRecords(ctx context.Context) ([]managerapi.Record, error) {
 // zone is then published even when nothing was added, because the library
 // refreshes only after an addition and a removal-only change would stay
 // unpublished.
+//
+// Ownership markers are set in a call of their own before the other sets, so a
+// failure, or the library's rollback after one, never leaves a record without
+// its marker.
+//
+// A write that fails part-way can leave changes stored at OVH. They are
+// published too, because the next read lists them as if they were live.
 func (c *Client) PutRecords(ctx context.Context, records []managerapi.Record) error {
-	var recs []libdns.Record
+	var markers, others []libdns.Record
 	for _, r := range records {
 		if len(r.Values) == 0 {
 			return fmt.Errorf("ovh: record %s %s has no values", r.Name, r.Type)
@@ -150,13 +184,87 @@ func (c *Client) PutRecords(ctx context.Context, records []managerapi.Record) er
 			if err != nil {
 				return err
 			}
-			recs = append(recs, rec)
+			if isMarker(r.Name) {
+				markers = append(markers, rec)
+			} else {
+				others = append(others, rec)
+			}
 		}
 	}
-	if _, err := c.api.SetRecords(ctx, c.origin, recs); err != nil {
-		return c.apiError(ctx, err)
+	for _, recs := range [][]libdns.Record{markers, others} {
+		if err := c.setRecords(ctx, recs); err != nil {
+			// The write error comes first, so callers read its code.
+			return errors.Join(err, c.publishZone(ctx))
+		}
 	}
 	return c.publishZone(ctx)
+}
+
+// isMarker reports whether name is the name of an ownership marker.
+func isMarker(name string) bool {
+	return strings.HasPrefix(dnsname.Canonical(name), owner.MarkerName(""))
+}
+
+// setRecords replaces the sets named in recs, then corrects their TTLs. The
+// library compares records by name, type and value only, so it keeps a stored
+// record with an old TTL. When it added every record, all TTLs are new.
+func (c *Client) setRecords(ctx context.Context, recs []libdns.Record) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	added, err := c.api.SetRecords(ctx, c.origin, recs)
+	if err != nil {
+		return c.apiError(ctx, err)
+	}
+	updater, ok := c.zone.(recordUpdater)
+	if !ok || len(added) == len(recs) {
+		return nil
+	}
+	type setID struct{ name, typ string }
+	done := map[setID]bool{}
+	for _, rec := range recs {
+		rr := rec.RR()
+		id := setID{name: rr.Name, typ: rr.Type}
+		if done[id] {
+			continue
+		}
+		done[id] = true
+		if err := c.updateTTL(ctx, updater, rr); err != nil {
+			return c.apiError(ctx, err)
+		}
+	}
+	return nil
+}
+
+// updateTTL gives every stored record of rr's name and type the TTL of rr. The
+// name and type are checked again on each record, because OVH's list filters
+// are pattern matches.
+func (c *Client) updateTTL(ctx context.Context, updater recordUpdater, rr libdns.RR) error {
+	subDomain := rr.Name
+	if subDomain == "@" {
+		subDomain = ""
+	}
+	want := max(int64(rr.TTL/time.Second), minTTL)
+	recordsURL := zoneURL(c.origin) + "/record"
+	filter := url.Values{"fieldType": {rr.Type}, "subDomain": {subDomain}}
+	var ids []int64
+	if err := c.zone.GetWithContext(ctx, recordsURL+"?"+filter.Encode(), &ids); err != nil {
+		return fmt.Errorf("ovh: list records: %w", err)
+	}
+	for _, id := range ids {
+		recordURL := recordsURL + "/" + strconv.FormatInt(id, 10)
+		var stored storedRecord
+		if err := c.zone.GetWithContext(ctx, recordURL, &stored); err != nil {
+			return fmt.Errorf("ovh: read record: %w", err)
+		}
+		if stored.FieldType != rr.Type || stored.SubDomain != subDomain || stored.TTL == want {
+			continue
+		}
+		if err := updater.PutWithContext(ctx, recordURL, ttlUpdate{TTL: want}, nil); err != nil {
+			return fmt.Errorf("ovh: update record TTL: %w", err)
+		}
+	}
+	return nil
 }
 
 // DeleteRecords implements providers.Provider. A record without values removes
@@ -252,6 +360,16 @@ func normalizeValue(typ, data string) string {
 		}
 	}
 	return data
+}
+
+// readValue is normalizeValue for the values handed to the hub, except for SRV:
+// the protocol writes an SRV target with its trailing dot, and the hub would
+// see a target without it as a change and write the record on every reconcile.
+func readValue(typ, data string) string {
+	if typ == "SRV" {
+		return strings.TrimSuffix(data, ".") + "."
+	}
+	return normalizeValue(typ, data)
 }
 
 // zoneURL is the API path of the zone.

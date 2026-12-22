@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -92,7 +93,7 @@ func (c *Client) Origin() string { return c.origin }
 func (c *Client) GetRecords(ctx context.Context) ([]managerapi.Record, error) {
 	recs, err := c.p.GetRecords(ctx, c.origin)
 	if err != nil {
-		return nil, classify(err)
+		return nil, classifyRead(err)
 	}
 	return rrset.Group(recs, c.origin, nil)
 }
@@ -175,6 +176,28 @@ func serverAddress(server string) string {
 
 var rcodePattern = regexp.MustCompile(`dns response error code "([A-Z0-9]+)"`)
 
+// xfrRcodePattern matches the error of a zone transfer the server answered with
+// an error code. The DNS library gives that code only in the error's text.
+var xfrRcodePattern = regexp.MustCompile(`bad xfr rcode: ([0-9]+)`)
+
+// classifyRead is classify for a zone transfer. A refused transfer gets its own
+// message, because the key may still be allowed to update the zone.
+func classifyRead(err error) error {
+	m := xfrRcodePattern.FindStringSubmatch(err.Error())
+	if m == nil {
+		return classify(err)
+	}
+	if rcode, aerr := strconv.Atoi(m[1]); aerr == nil {
+		if rcode == dns.RcodeRefused {
+			return &managerapi.Error{Code: managerapi.CodeNoWritePermission, Message: "the server refused the zone transfer; allow the TSIG key to transfer the zone"}
+		}
+		if name, known := dns.RcodeToString[rcode]; known {
+			return rcodeError(name)
+		}
+	}
+	return rcodeError(m[1])
+}
+
 // classify maps library and transport errors to protocol codes. Messages never
 // include the TSIG secret.
 func classify(err error) error {
@@ -182,19 +205,25 @@ func classify(err error) error {
 	if errors.As(err, &me) {
 		return me
 	}
-	if errors.Is(err, dns.ErrSig) || errors.Is(err, dns.ErrKeyAlg) || errors.Is(err, dns.ErrSecret) {
+	if errors.Is(err, dns.ErrSig) || errors.Is(err, dns.ErrKeyAlg) || errors.Is(err, dns.ErrSecret) ||
+		errors.Is(err, dns.ErrAuth) {
 		return &managerapi.Error{Code: managerapi.CodeCredentialsRejected, Message: "the TSIG key was rejected"}
 	}
 	if m := rcodePattern.FindStringSubmatch(err.Error()); m != nil {
-		switch m[1] {
-		case "NOTAUTH":
-			return &managerapi.Error{Code: managerapi.CodeCredentialsRejected, Message: "the server rejected the TSIG key"}
-		case "REFUSED":
-			return &managerapi.Error{Code: managerapi.CodeNoWritePermission, Message: "the server refused the update"}
-		case "NOTZONE":
-			return &managerapi.Error{Code: managerapi.CodeZoneNotFound, Message: "the server does not serve this zone"}
-		}
-		return &managerapi.Error{Code: managerapi.CodeProviderError, Message: "the server returned RCODE " + m[1]}
+		return rcodeError(m[1])
 	}
 	return &managerapi.Error{Code: managerapi.CodeProviderError, Message: "DNS request to the server failed"}
+}
+
+// rcodeError maps the name of a DNS response code to a protocol error.
+func rcodeError(rcode string) error {
+	switch rcode {
+	case "NOTAUTH":
+		return &managerapi.Error{Code: managerapi.CodeCredentialsRejected, Message: "the server rejected the TSIG key"}
+	case "REFUSED":
+		return &managerapi.Error{Code: managerapi.CodeNoWritePermission, Message: "the server refused the update"}
+	case "NOTZONE":
+		return &managerapi.Error{Code: managerapi.CodeZoneNotFound, Message: "the server does not serve this zone"}
+	}
+	return &managerapi.Error{Code: managerapi.CodeProviderError, Message: "the server returned RCODE " + rcode}
 }

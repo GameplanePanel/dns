@@ -20,6 +20,9 @@ type managerHealth struct {
 	lastOK       time.Time
 	failingSince time.Time
 	unreachable  bool
+	// marked is set once every zone of an unreachable manager shows it. It
+	// stays unset when marking fails, so the next failing check retries it.
+	marked bool
 	// instance is the process identifier the manager last reported.
 	instance string
 	// recovering is set while a recovery (see recoverManager) is owed: it
@@ -40,7 +43,8 @@ func (h *Hub) healthOf(name string) *managerHealth {
 
 // CheckHealth asks every manager for its health once. A manager that has not
 // answered for healthGrace has its zones marked ManagerUnreachable (see
-// unreachableDue). When a
+// unreachableDue); marking that fails runs again on every later failing check
+// until every zone is marked. When a
 // manager answers again its zones return to Connected, its hosted content is
 // sent again, and the record sets that are not Published are requeued. The
 // same recovery runs when a manager reports a new process instance, so a
@@ -61,6 +65,7 @@ func (h *Hub) CheckHealth(ctx context.Context) error {
 			st.lastOK = now
 			st.failingSince = time.Time{}
 			st.unreachable = false
+			st.marked = false
 			if wasDown || restarted {
 				st.recovering = true
 			}
@@ -78,8 +83,12 @@ func (h *Hub) CheckHealth(ctx context.Context) error {
 		}
 		if !st.unreachable && st.unreachableDue(now) {
 			st.unreachable = true
+		}
+		if st.unreachable && !st.marked {
 			if merr := h.markManagerZones(ctx, name, st.failingSince); merr != nil {
 				errs = append(errs, merr)
+			} else {
+				st.marked = true
 			}
 		}
 	}
@@ -134,12 +143,14 @@ func (st *managerHealth) unreachableDue(now time.Time) bool {
 }
 
 // markManagerZones sets every zone served by manager name to ManagerUnreachable.
+// A zone that fails does not stop the others; the failures are returned together.
 func (h *Hub) markManagerZones(ctx context.Context, name string, since time.Time) error {
 	zones, err := h.listZones(ctx)
 	if err != nil {
 		return err
 	}
 	msg := fmt.Sprintf("manager %s has not answered since %s", name, since.UTC().Format("2006-01-02T15:04:05Z"))
+	var errs []error
 	for i := range zones {
 		z := &zones[i]
 		if managerKey(z) != name || z.Spec.Paused {
@@ -149,10 +160,10 @@ func (h *Hub) markManagerZones(ctx context.Context, name string, since time.Time
 			s.State = crd.ManagerUnreachable
 			s.Message = msg
 		}); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // recoverManager restores the zones of a manager that answers again. A zone
@@ -178,7 +189,7 @@ func (h *Hub) recoverManager(ctx context.Context, name string) error {
 			}
 		}
 		if name == zoneManagerKey && z.Spec.Kind == crd.ZoneKindHosted {
-			if err := h.resendHosted(ctx, z.Spec.Zone); err != nil {
+			if err := h.resendHosted(ctx, z.Spec.Zone, z.Spec.Paused); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -189,17 +200,26 @@ func (h *Hub) recoverManager(ctx context.Context, name string) error {
 
 // resendHosted sends the last content again with the same serial, because the
 // zone manager serves nothing after a restart until the hub sends the zone.
-// Without a remembered content the zone is synced from scratch.
-func (h *Hub) resendHosted(ctx context.Context, apex string) error {
-	if _, known := h.getMemo(apex); !known {
+// Without a remembered content the zone is synced from scratch. It is synced
+// too while the answer to a newer content is lost: the zone manager may hold
+// that one, and then refuses the older serial of the remembered content. A sync
+// sends nothing for a paused zone, so there the lost content itself is sent
+// again: it has the highest serial the zone manager may hold.
+func (h *Hub) resendHosted(ctx context.Context, apex string, paused bool) error {
+	_, known := h.getMemo(apex)
+	_, lost := h.getUnconfirmed(apex)
+	if (lost && !paused) || (!lost && !known) {
 		_, err := h.syncHosted(ctx, apex, false)
 		return err
 	}
-	// The memo is read again under the zone lock, so a sync that ran in
+	// The content is read again under the zone lock, so a sync that ran in
 	// between is not undone by resending older content.
 	unlock := h.lockZone(apex)
 	defer unlock()
-	memo, _ := h.getMemo(apex)
+	content, _ := h.getMemo(apex)
+	if unconfirmed, ok := h.getUnconfirmed(apex); ok {
+		content = unconfirmed
+	}
 	zones, err := h.listZones(ctx)
 	if err != nil {
 		return err
@@ -212,11 +232,12 @@ func (h *Hub) resendHosted(ctx context.Context, apex string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := m.PutHosted(ctx, apex, memo.last); err != nil {
+	if _, err := m.PutHosted(ctx, apex, content.last); err != nil {
 		h.noteFailure(apex, err)
 		return fmt.Errorf("resend hosted zone %s: %w", apex, err)
 	}
 	h.noteSuccess(apex)
+	h.setMemo(apex, content)
 	return nil
 }
 

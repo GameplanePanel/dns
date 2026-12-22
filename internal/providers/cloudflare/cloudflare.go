@@ -139,8 +139,10 @@ func (c *Client) PutRecords(ctx context.Context, records []managerapi.Record) er
 		if err != nil {
 			return err
 		}
-		if old := selectRecords(all, replaced, c.origin); len(old) > 0 {
-			if _, err := c.p.DeleteRecords(ctx, c.origin, old); err != nil {
+		// Delete the old sets in the caller's order, so the marker goes last: a
+		// partial failure here never leaves a record without its marker either.
+		for i := range replaced {
+			if err := c.deleteSet(ctx, all, replaced[i:i+1]); err != nil {
 				return err
 			}
 		}
@@ -175,6 +177,20 @@ func (c *Client) DeleteRecords(ctx context.Context, records []managerapi.Record)
 		_, err = c.p.DeleteRecords(ctx, c.origin, doomed)
 		return err
 	})
+}
+
+// deleteSet removes the records of all that belong to set. It must run inside
+// call. The library reports no error for a failed TXT lookup, so the status
+// seen during the request is returned instead: the caller must stop there.
+func (c *Client) deleteSet(ctx context.Context, all []libdns.Record, set []managerapi.Record) error {
+	old := selectRecords(all, set, c.origin)
+	if len(old) == 0 {
+		return nil
+	}
+	if _, err := c.p.DeleteRecords(ctx, c.origin, old); err != nil {
+		return err
+	}
+	return c.apiErr
 }
 
 // call runs one library call and returns its error, classified. An error status
