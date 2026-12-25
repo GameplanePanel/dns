@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,8 +40,11 @@ func (h *Hub) publishRecord(ctx context.Context, rs *crd.DNSRecordSet, zone *crd
 	apex := zone.Spec.Zone
 	st := crd.RecordStatus{Name: rec.Name, Type: rec.Type, Zone: apex, State: crd.RecordStatePending}
 	ttl := recordTTL(rs, zone, rec)
-	if _, blocked := h.blocked(apex); blocked {
-		return h.pendingWrite(st, apex)
+	ref := refOf(rs)
+	key := recordKeyOf(apex, ref, rec.Name, rec.Type)
+	want := fmt.Sprintf("%d %q", ttl, rec.Values)
+	if _, blocked := h.blocked(apex); blocked || h.recordBlocked(key, want) {
+		return h.pendingWrite(st, key)
 	}
 
 	existing, err := m.Records(ctx, apex, rec.Name, rec.Type)
@@ -53,11 +57,30 @@ func (h *Hub) publishRecord(ctx context.Context, rs *crd.DNSRecordSet, zone *crd
 		h.noteFailure(apex, err)
 		return pendingRead(st, err)
 	}
-	h.noteSuccess(apex)
+	// Only the read worked: a backoff window that a failed write opened stays
+	// open, or every retry would start again at the shortest wait.
+	h.noteReadSuccess(apex)
 
-	ref := refOf(rs)
 	live := flatten(existing.Records)
 	cur := markerOf(markers, rec.Type)
+
+	if rec.Type == recordSRV && cur != nil && h.isSelf(*cur, ref) {
+		// Published before, for example while the hostname was free or by an
+		// older hub: it goes when the hostname is not this set's to share.
+		taken, err := h.hostTaken(ctx, apex, m, ref, rec)
+		if err != nil {
+			h.noteFailure(apex, err)
+			return pendingRead(st, err)
+		}
+		if taken != "" {
+			if err := h.deleteOwned(ctx, apex, m, ref, rec.Name, rec.Type); err != nil {
+				return h.pendingWrite(st, key)
+			}
+			st.State = crd.RecordStateNotPublished
+			st.Reason = taken
+			return st
+		}
+	}
 
 	switch {
 	case cur != nil && !h.isSelf(*cur, ref):
@@ -75,15 +98,18 @@ func (h *Hub) publishRecord(ctx context.Context, rs *crd.DNSRecordSet, zone *crd
 		if sameSet(live, rec.Values) {
 			st.State = crd.RecordStatePresent
 			st.Reason = "Present (not owned by Gameplane)"
-			st.AppliedValues = live
+			st.AppliedValues = slices.Clone(rec.Values)
 			return st
 		}
 		st.State = crd.RecordStateNotPublished
 		st.Reason = "Not published: record exists and is not owned by Gameplane"
 		return st
 	case cur != nil && len(existing.Records) == 1 && sameSet(live, rec.Values) && existing.Records[0].TTL == ttl:
+		h.forgetRecord(key)
 		st.State = crd.RecordStatePublished
-		st.AppliedValues = live
+		// The wanted spelling, not the provider's: the operator compares it
+		// with the values it asked for.
+		st.AppliedValues = slices.Clone(rec.Values)
 		return st
 	}
 
@@ -106,10 +132,10 @@ func (h *Hub) publishRecord(ctx context.Context, rs *crd.DNSRecordSet, zone *crd
 	}
 	resp, err := m.PutRecord(ctx, apex, req)
 	if err != nil {
-		h.noteFailure(apex, err)
-		return h.pendingWrite(st, apex)
+		h.noteWriteFailure(key, want, err)
+		return h.pendingWrite(st, key)
 	}
-	h.noteSuccess(apex)
+	h.noteWriteSuccess(key)
 	h.markChanged(apex)
 	st.State = crd.RecordStatePublished
 	st.AppliedValues = resp.Applied.Values
@@ -138,9 +164,47 @@ func (h *Hub) addressReady(ctx context.Context, apex string, m managerapi.Manage
 	return "", nil
 }
 
+// sharesNamespace reports whether the owner a marker names may share its
+// hostname with ref: only servers of one namespace of this cluster may, because
+// permissions are given per namespace. Without this rule a server could send
+// the players of another tenant's hostname to its own port.
+func (h *Hub) sharesNamespace(mk owner.Marker, ref ownerRef) bool {
+	return mk.Cluster == h.cluster && mk.Namespace == ref.Namespace
+}
+
+// takenBy returns the not-published reason when an address record at a host
+// with these markers belongs to an owner ref may not share the host with.
+func (h *Hub) takenBy(markers []owner.Marker, ref ownerRef) string {
+	for _, t := range []string{recordA, recordAAAA} {
+		if mk := markerOf(markers, t); mk != nil && !h.sharesNamespace(*mk, ref) {
+			return "Not published: name owned by server " + h.ownerLabel(*mk)
+		}
+	}
+	return ""
+}
+
+// hostTaken runs takenBy for every target of an SRV record.
+func (h *Hub) hostTaken(ctx context.Context, apex string, m managerapi.Manager, ref ownerRef, srv crd.RecordSpec) (string, error) {
+	for _, v := range srv.Values {
+		host, ok := srvTarget(v)
+		if !ok {
+			continue
+		}
+		markers, err := h.readMarkers(ctx, apex, m, host)
+		if err != nil {
+			return "", err
+		}
+		if reason := h.takenBy(markers, ref); reason != "" {
+			return reason, nil
+		}
+	}
+	return "", nil
+}
+
 // hostReady checks one SRV target. The set's own address records for the host
-// must be owned by it, be owned by another server with the same address (a
-// shared hostname), or be unowned and equal to the desired address (Present).
+// must be owned by it, be owned by another server of its namespace with the
+// same address (a shared hostname), or be unowned and equal to the desired
+// address (Present).
 func (h *Hub) hostReady(ctx context.Context, apex string, m managerapi.Manager, rs *crd.DNSRecordSet, host string) (string, error) {
 	own := ownAddresses(rs, host)
 	if len(own) == 0 {
@@ -151,6 +215,9 @@ func (h *Hub) hostReady(ctx context.Context, apex string, m managerapi.Manager, 
 		return "", err
 	}
 	ref := refOf(rs)
+	if reason := h.takenBy(markers, ref); reason != "" {
+		return reason, nil
+	}
 	for _, t := range []string{recordA, recordAAAA} {
 		vals, ok := own[t]
 		if !ok {
@@ -186,6 +253,7 @@ func (h *Hub) hostReady(ctx context.Context, apex string, m managerapi.Manager, 
 // record stays unchanged); otherwise the SRV records that depend on them are
 // withdrawn first. The caller holds the zone lock.
 func (h *Hub) withdrawRecord(ctx context.Context, apex string, m managerapi.Manager, sets []crd.DNSRecordSet, ref ownerRef, name, recordType string) error {
+	key := recordKeyOf(apex, ref, name, recordType)
 	if recordType == recordSRV {
 		return h.deleteOwned(ctx, apex, m, ref, name, recordType)
 	}
@@ -202,6 +270,7 @@ func (h *Hub) withdrawRecord(ctx context.Context, apex string, m managerapi.Mana
 	cur := markerOf(markers, recordType)
 	if cur == nil || !h.isSelf(*cur, ref) {
 		// Not ours: leave it alone (FR-007).
+		h.forgetRecord(key)
 		return nil
 	}
 
@@ -214,10 +283,10 @@ func (h *Hub) withdrawRecord(ctx context.Context, apex string, m managerapi.Mana
 				Marker: h.marker(refOf(next), recordType),
 			})
 			if err != nil {
-				h.noteFailure(apex, err)
+				h.noteWriteFailure(key, withdrawal, err)
 				return fmt.Errorf("hand %s %s to another server: %w", recordType, name, err)
 			}
-			h.noteSuccess(apex)
+			h.noteWriteSuccess(key)
 			h.requeue(next.Namespace, next.Name)
 			return nil
 		}
@@ -239,20 +308,22 @@ func (h *Hub) withdrawRecord(ctx context.Context, apex string, m managerapi.Mana
 // deleteOwned deletes one record when the marker at the provider names ref.
 // A record that is not owned (not_owned) is already gone for this owner.
 func (h *Hub) deleteOwned(ctx context.Context, apex string, m managerapi.Manager, ref ownerRef, name, recordType string) error {
+	key := recordKeyOf(apex, ref, name, recordType)
 	err := m.DeleteRecord(ctx, apex, managerapi.DeleteRecordRequest{
 		Name:   name,
 		Type:   recordType,
 		Marker: h.marker(ref, recordType),
 	})
 	if err == nil {
-		h.noteSuccess(apex)
+		h.noteWriteSuccess(key)
 		h.markChanged(apex)
 		return nil
 	}
 	if managerCode(err) == managerapi.CodeNotOwned {
+		h.forgetRecord(key)
 		return nil
 	}
-	h.noteFailure(apex, err)
+	h.noteWriteFailure(key, withdrawal, err)
 	return fmt.Errorf("delete %s %s: %w", recordType, name, err)
 }
 
@@ -393,34 +464,11 @@ func flatten(recs []managerapi.Record) []string {
 	return out
 }
 
-// sameSet reports whether a and b hold the same values, ignoring order,
-// duplicates and case.
-func sameSet(a, b []string) bool {
-	ma, mb := valueSet(a), valueSet(b)
-	if len(ma) == 0 || len(ma) != len(mb) {
-		return false
-	}
-	for k := range ma {
-		if !mb[k] {
-			return false
-		}
-	}
-	return true
-}
-
-func valueSet(vs []string) map[string]bool {
-	out := make(map[string]bool, len(vs))
-	for _, v := range vs {
-		out[strings.ToLower(strings.TrimSpace(v))] = true
-	}
-	return out
-}
-
 // pendingWrite marks a record Pending because the provider is not accepting
 // changes, with the time the failures started.
-func (h *Hub) pendingWrite(st crd.RecordStatus, apex string) crd.RecordStatus {
+func (h *Hub) pendingWrite(st crd.RecordStatus, key recordKey) crd.RecordStatus {
 	st.State = crd.RecordStatePending
-	since := h.pendingSince(apex)
+	since := h.recordPendingSince(key)
 	if since.IsZero() {
 		since = h.now()
 	}

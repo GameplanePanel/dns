@@ -203,6 +203,7 @@ func (h *Hub) finalizeZone(ctx context.Context, z *crd.DNSZone) error {
 	// connected again has to continue from it.
 	h.noteSuccess(z.Spec.Zone)
 	h.noteSuccess(countGate(z.Spec.Zone))
+	h.forgetRecords(func(k recordKey) bool { return k.zone == z.Spec.Zone })
 	return nil
 }
 

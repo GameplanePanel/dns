@@ -29,9 +29,12 @@ const ZoneFinalizer = "gameplane.local/dns-zone"
 const zoneManagerKey = managerapi.ProviderZone
 
 const (
-	maxJournal          = 20
-	backoffBase         = 5 * time.Second
-	backoffCap          = 5 * time.Minute
+	maxJournal  = 20
+	backoffBase = 5 * time.Second
+	backoffCap  = 5 * time.Minute
+	// gateForget is how long after a backoff window a failure counts as a new
+	// outage. It is longer than any retry, so an ongoing outage never resets.
+	gateForget          = time.Hour
 	notPublishedRequeue = time.Minute
 	healthGrace         = 2 * time.Minute
 	healthInterval      = 30 * time.Second
@@ -69,8 +72,10 @@ type Hub struct {
 	mu        sync.Mutex
 	zoneLocks map[string]*sync.Mutex
 	// gates holds the backoff state per zone, and per countGate(zone).
-	gates  map[string]*gate
-	hosted map[string]hostedMemo
+	gates map[string]*gate
+	// recordGates holds the backoff state per record the provider refused.
+	recordGates map[recordKey]*recordGate
+	hosted      map[string]hostedMemo
 	// unconfirmed holds, per hosted zone, the last content sent whose answer
 	// was lost (see numberHosted).
 	unconfirmed map[string]hostedMemo
@@ -106,6 +111,7 @@ func New(o Options) (*Hub, error) {
 		kick:        make(chan event.GenericEvent, 256),
 		zoneLocks:   map[string]*sync.Mutex{},
 		gates:       map[string]*gate{},
+		recordGates: map[recordKey]*recordGate{},
 		hosted:      map[string]hostedMemo{},
 		unconfirmed: map[string]hostedMemo{},
 		checked:     map[string]checkKey{},
