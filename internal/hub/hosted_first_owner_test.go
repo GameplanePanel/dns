@@ -87,7 +87,7 @@ func TestBuildHostedUnrelatedStatusIsNotAHold(t *testing.T) {
 	claimant := gameSet("zzz", aRec("play.example.com", "198.51.100.66"))
 	claimant.Status.Records = []crd.RecordStatus{
 		{Name: "play.example.com", Type: "A", Zone: "other.example", State: crd.RecordStatePublished, LastAppliedTime: &applied},
-		{Name: "play.example.com", Type: "AAAA", Zone: hostedApex, State: crd.RecordStatePublished, LastAppliedTime: &applied},
+		{Name: "play.example.com", Type: "SRV", Zone: hostedApex, State: crd.RecordStatePublished, LastAppliedTime: &applied},
 		{Name: "other.example.com", Type: "A", Zone: hostedApex, State: crd.RecordStatePublished, LastAppliedTime: &applied},
 		{Name: "play.example.com", Type: "A", Zone: hostedApex, State: crd.RecordStateNotPublished, Reason: "Not published: name owned by server mc"},
 	}
@@ -96,6 +96,24 @@ func TestBuildHostedUnrelatedStatusIsNotAHold(t *testing.T) {
 	recs, _ := buildHosted(z, []crd.DNSZone{*z}, []crd.DNSRecordSet{*claimant, *first}, "gameplane")
 	if len(recs) != 1 || recs[0].Values[0] != "203.0.113.1" {
 		t.Fatalf("hosted records = %+v, want the first set by name", recs)
+	}
+}
+
+// A set that holds one address record of a name holds the name: it keeps it
+// when it moves from an AAAA record to an A record.
+func TestBuildHostedHolderOfOtherAddressTypeKeepsName(t *testing.T) {
+	z := hostedZone("example-com", hostedApex)
+	applied := metav1.NewTime(base)
+	holder := gameSet("zzz", aRec("play.example.com", "203.0.113.1"))
+	holder.Status.Records = []crd.RecordStatus{{
+		Name: "play.example.com", Type: "AAAA", Zone: hostedApex,
+		State: crd.RecordStatePublished, LastAppliedTime: &applied,
+	}}
+	other := gameSet("aaa", aRec("play.example.com", "198.51.100.66"))
+
+	recs, _ := buildHosted(z, []crd.DNSZone{*z}, []crd.DNSRecordSet{*other, *holder}, "gameplane")
+	if len(recs) != 1 || recs[0].Values[0] != "203.0.113.1" {
+		t.Fatalf("hosted records = %+v, want the address of the set that held the name", recs)
 	}
 }
 
