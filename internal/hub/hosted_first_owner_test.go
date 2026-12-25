@@ -203,3 +203,99 @@ func TestHostedNameStaysWithFirstServer(t *testing.T) {
 		t.Fatalf("freed name serves %q, want 198.51.100.66", v)
 	}
 }
+
+func aaaaRec(name, value string) crd.RecordSpec {
+	return crd.RecordSpec{Name: name, Type: "AAAA", TTL: 300, Values: []string{value}}
+}
+
+// A server cannot add an AAAA record next to the A record another server holds.
+func TestBuildHostedOtherAddressTypeStaysWithHolder(t *testing.T) {
+	z := hostedZone("example-com", hostedApex)
+	applied := metav1.NewTime(base)
+	holder := gameSet("victim", aRec("play.example.com", "203.0.113.1"))
+	holder.Status.Records = []crd.RecordStatus{{
+		Name: "play.example.com", Type: "A", Zone: hostedApex,
+		State: crd.RecordStatePublished, LastAppliedTime: &applied,
+	}}
+	taker := gameSet("aaa", aaaaRec("play.example.com", "2001:db8::66"))
+
+	recs, statuses := buildHosted(z, []crd.DNSZone{*z}, []crd.DNSRecordSet{*taker, *holder}, "gameplane")
+	if len(recs) != 1 || recs[0].Type != "A" || recs[0].Values[0] != "203.0.113.1" {
+		t.Fatalf("hosted records = %+v, want only the holder's A record", recs)
+	}
+	st := statusOf(statuses[keyFor("games", "aaa")], "play.example.com", "AAAA")
+	if st == nil || st.State != crd.RecordStateNotPublished || st.Reason != "Not published: name owned by server victim" {
+		t.Fatalf("AAAA status = %+v", st)
+	}
+}
+
+// An admin's A record keeps a server from adding the AAAA record of that name,
+// and two Admin record sets may still share a name.
+func TestBuildHostedAdminNameBlocksServerAddressRecord(t *testing.T) {
+	z := hostedZone("example-com", hostedApex)
+	adminA := adminSet("site-v4", hostedApex, aRec("www.example.com", "192.0.2.10"))
+	adminAAAA := adminSet("site-v6", hostedApex, aaaaRec("www.example.com", "2001:db8::10"))
+	server := gameSet("mc",
+		aaaaRec("www.example.com", "2001:db8::66"),
+		srvRec("_minecraft._tcp.mc.example.com", "0 0 25565 mc.example.com."),
+	)
+
+	recs, statuses := buildHosted(z, []crd.DNSZone{*z}, []crd.DNSRecordSet{*server, *adminAAAA, *adminA}, "gameplane")
+	if len(recs) != 3 {
+		t.Fatalf("hosted records = %+v, want the SRV record and both admin records", recs)
+	}
+	for _, r := range recs {
+		if r.Type == "AAAA" && r.Values[0] != "2001:db8::10" {
+			t.Fatalf("AAAA record = %+v, want the admin's", r)
+		}
+	}
+	st := statusOf(statuses[keyFor("games", "mc")], "www.example.com", "AAAA")
+	if st == nil || st.State != crd.RecordStateNotPublished || st.Reason != "Not published: name is set by an admin record" {
+		t.Fatalf("server AAAA status = %+v", st)
+	}
+	st = statusOf(statuses[keyFor("games", "mc")], "_minecraft._tcp.mc.example.com", "SRV")
+	if st == nil || st.State != crd.RecordStatePublished {
+		t.Fatalf("server SRV status = %+v, want Published", st)
+	}
+}
+
+// Provider zones: the AAAA record of a name whose A record another server
+// owns is not written.
+func TestProviderOtherAddressTypeStaysWithOwner(t *testing.T) {
+	ctx := t.Context()
+	clock := &testClock{t: base}
+	fm := newFakeManager()
+	seedOwned(t, fm, "c1", "games", "other", testZone, "play.example.com", "A", "198.51.100.1")
+	set := gameSet("mc", aaaaRec("play.example.com", "2001:db8::66"))
+	h, c := newTestHub(t, clock, map[string]managerapi.Manager{"rfc2136": fm}, providerZone("example-com", testZone), set)
+
+	_, err := h.ReconcileRecordSet(ctx, keyFor("games", "mc"))
+	mustNoErr(t, err, "reconcile")
+
+	st := statusOf(getSet(t, c, "games", "mc").Status.Records, "play.example.com", "AAAA")
+	if st == nil || st.State != crd.RecordStateNotPublished || st.Reason != "Not published: name owned by server other" {
+		t.Fatalf("AAAA status = %+v", st)
+	}
+	if fm.has(testZone, "play.example.com", "AAAA") {
+		t.Fatal("an AAAA record was written next to another server's A record")
+	}
+}
+
+// A server that owns the A record of a name may add its AAAA record.
+func TestProviderOwnerAddsOtherAddressType(t *testing.T) {
+	ctx := t.Context()
+	clock := &testClock{t: base}
+	fm := newFakeManager()
+	set := gameSet("mc", aRec("play.example.com", "203.0.113.7"), aaaaRec("play.example.com", "2001:db8::7"))
+	h, c := newTestHub(t, clock, map[string]managerapi.Manager{"rfc2136": fm}, providerZone("example-com", testZone), set)
+
+	_, err := h.ReconcileRecordSet(ctx, keyFor("games", "mc"))
+	mustNoErr(t, err, "reconcile")
+
+	for _, typ := range []string{"A", "AAAA"} {
+		st := statusOf(getSet(t, c, "games", "mc").Status.Records, "play.example.com", typ)
+		if st == nil || st.State != crd.RecordStatePublished {
+			t.Fatalf("%s status = %+v, want Published", typ, st)
+		}
+	}
+}

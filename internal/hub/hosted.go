@@ -78,6 +78,27 @@ func holdsHosted(rs *crd.DNSRecordSet, apex, name, recordType string) (*metav1.T
 	return nil, false
 }
 
+// holdsHostedAddress reports whether rs holds an address record (A or AAAA)
+// at name in hosted zone apex.
+func holdsHostedAddress(rs *crd.DNSRecordSet, apex, name string) bool {
+	_, a := holdsHosted(rs, apex, name, recordA)
+	_, aaaa := holdsHosted(rs, apex, name, recordAAAA)
+	return a || aaaa
+}
+
+// isAddress reports whether recordType is an address record type.
+func isAddress(recordType string) bool {
+	return recordType == recordA || recordType == recordAAAA
+}
+
+// refusedBy is the reason shown on a record that lost its name to winner.
+func refusedBy(winner *crd.DNSRecordSet) string {
+	if winner.Spec.Owner.Kind == crd.OwnerKindAdmin {
+		return "Not published: name is set by an admin record"
+	}
+	return "Not published: name owned by server " + winner.Spec.Owner.Name
+}
+
 // hostedClaim is one record set asking for one name and type in a hosted zone.
 type hostedClaim struct {
 	set  *crd.DNSRecordSet
@@ -110,6 +131,10 @@ func (a hostedClaim) beats(b hostedClaim) bool {
 // "the first owner keeps it"), so a set that asks for the name later never
 // replaces it. When no set holds the name yet, the oldest set wins, then the
 // first by namespace and name.
+//
+// The address records of a name (A and AAAA) go to one set: a server cannot
+// add an AAAA record next to the A record of another server or of an admin.
+// Admin record sets may share a name between them, one type each.
 func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, adminNamespace string) ([]managerapi.Record, map[types.NamespacedName][]crd.RecordStatus) {
 	ordered := slices.Clone(sets)
 	slices.SortStableFunc(ordered, func(a, b crd.DNSRecordSet) int {
@@ -133,25 +158,57 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 		return rs.Spec.Owner.Kind == crd.OwnerKindAdmin && rs.Namespace != adminNamespace
 	}
 
-	// First pass: who gets each name and type.
-	winners := map[string]hostedClaim{}
-	for i := range ordered {
-		rs := &ordered[i]
-		if !rs.DeletionTimestamp.IsZero() || misplaced(rs) {
-			continue
-		}
-		for _, rec := range rs.Spec.Records {
-			if !inZone(rs, rec.Name) {
+	claims := func(visit func(rs *crd.DNSRecordSet, rec crd.RecordSpec)) {
+		for i := range ordered {
+			rs := &ordered[i]
+			if !rs.DeletionTimestamp.IsZero() || misplaced(rs) {
 				continue
 			}
-			k := recKey(rec.Name, rec.Type)
-			_, held := holdsHosted(rs, z.Spec.Zone, rec.Name, rec.Type)
-			c := hostedClaim{set: rs, held: held}
-			if cur, ok := winners[k]; !ok || (cur.set != rs && c.beats(cur)) {
-				winners[k] = c
+			for _, rec := range rs.Spec.Records {
+				if inZone(rs, rec.Name) {
+					visit(rs, rec)
+				}
 			}
 		}
 	}
+	// First pass: which set gets the address records of each name.
+	addressOwners := map[string]hostedClaim{}
+	claims(func(rs *crd.DNSRecordSet, rec crd.RecordSpec) {
+		if !isAddress(rec.Type) {
+			return
+		}
+		name := dnsname.Canonical(rec.Name)
+		c := hostedClaim{set: rs, held: holdsHostedAddress(rs, z.Spec.Zone, rec.Name)}
+		if cur, ok := addressOwners[name]; !ok || (cur.set != rs && c.beats(cur)) {
+			addressOwners[name] = c
+		}
+	})
+	// addressTaken returns the set that keeps rs from publishing an address
+	// record at name, or nil.
+	addressTaken := func(rs *crd.DNSRecordSet, rec crd.RecordSpec) *crd.DNSRecordSet {
+		if !isAddress(rec.Type) {
+			return nil
+		}
+		owner := addressOwners[dnsname.Canonical(rec.Name)].set
+		bothAdmin := rs.Spec.Owner.Kind == crd.OwnerKindAdmin && owner.Spec.Owner.Kind == crd.OwnerKindAdmin
+		if owner == rs || bothAdmin {
+			return nil
+		}
+		return owner
+	}
+	// Second pass: who gets each name and type.
+	winners := map[string]hostedClaim{}
+	claims(func(rs *crd.DNSRecordSet, rec crd.RecordSpec) {
+		if addressTaken(rs, rec) != nil {
+			return
+		}
+		k := recKey(rec.Name, rec.Type)
+		_, held := holdsHosted(rs, z.Spec.Zone, rec.Name, rec.Type)
+		c := hostedClaim{set: rs, held: held}
+		if cur, ok := winners[k]; !ok || (cur.set != rs && c.beats(cur)) {
+			winners[k] = c
+		}
+	})
 
 	served := map[string]bool{}
 	var recs []managerapi.Record
@@ -174,12 +231,12 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 			case misplaced(rs):
 				st.State = crd.RecordStateNotPublished
 				st.Reason = "Not published: Admin record sets must be in the release namespace"
+			case addressTaken(rs, rec) != nil:
+				st.State = crd.RecordStateNotPublished
+				st.Reason = refusedBy(addressTaken(rs, rec))
 			case win.set != rs || served[k]:
 				st.State = crd.RecordStateNotPublished
-				st.Reason = "Not published: name owned by server " + win.set.Spec.Owner.Name
-				if win.set.Spec.Owner.Kind == crd.OwnerKindAdmin {
-					st.Reason = "Not published: name is set by an admin record"
-				}
+				st.Reason = refusedBy(win.set)
 			default:
 				served[k] = true
 				recs = append(recs, managerapi.Record{

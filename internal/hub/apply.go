@@ -64,6 +64,12 @@ func (h *Hub) publishRecord(ctx context.Context, rs *crd.DNSRecordSet, zone *crd
 		st.State = crd.RecordStateNotPublished
 		st.Reason = "Not published: name owned by server " + h.ownerLabel(*cur)
 		return st
+	case cur == nil && h.otherAddressOwner(markers, ref, rec.Type) != nil:
+		// The name's other address record belongs to another server: an
+		// AAAA record is not added next to its A record, or the reverse.
+		st.State = crd.RecordStateNotPublished
+		st.Reason = "Not published: name owned by server " + h.ownerLabel(*h.otherAddressOwner(markers, ref, rec.Type))
+		return st
 	case cur == nil && len(existing.Records) > 0:
 		// Unowned record: never written. Matching values count as present.
 		if sameSet(live, rec.Values) {
@@ -268,6 +274,23 @@ func (h *Hub) readMarkers(ctx context.Context, apex string, m managerapi.Manager
 		}
 	}
 	return out, nil
+}
+
+// otherAddressOwner returns the marker of the other address record type at
+// the same name (AAAA for A, A for AAAA) when another owner than ref holds it.
+func (h *Hub) otherAddressOwner(mks []owner.Marker, ref ownerRef, recordType string) *owner.Marker {
+	other := recordAAAA
+	switch recordType {
+	case recordA:
+	case recordAAAA:
+		other = recordA
+	default:
+		return nil
+	}
+	if m := markerOf(mks, other); m != nil && !h.isSelf(*m, ref) {
+		return m
+	}
+	return nil
 }
 
 // markerOf returns the marker for one record type, or nil.
