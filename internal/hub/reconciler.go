@@ -102,7 +102,7 @@ func (h *Hub) ReconcileRecordSet(ctx context.Context, key types.NamespacedName) 
 	if err := h.refreshChangedZones(ctx); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: h.requeueFor(out)}, nil
+	return ctrl.Result{RequeueAfter: h.requeueFor(ref, out)}, nil
 }
 
 // publishSpecRecord returns the status of one declared record. Hosted records
@@ -123,6 +123,11 @@ func (h *Hub) publishSpecRecord(ctx context.Context, rs *crd.DNSRecordSet, zones
 	}
 	if rs.Spec.Owner.Kind == crd.OwnerKindAdmin {
 		st.Reason = "Not published: Admin record sets are only valid for Hosted zones"
+		return st
+	}
+	rec, reason := checkedRecord(rec)
+	if reason != "" {
+		st.Reason = reason
 		return st
 	}
 	if z.Spec.Paused {
@@ -199,18 +204,12 @@ func mergeHosted(out, hosted []crd.RecordStatus, hostedZones map[string]bool) []
 // requeueFor chooses the next reconcile of a set from its record states:
 // Pending records retry on the backoff, NotPublished records are rechecked
 // periodically so that a hand-over or a freed name is picked up.
-func (h *Hub) requeueFor(recs []crd.RecordStatus) time.Duration {
+func (h *Hub) requeueFor(ref ownerRef, recs []crd.RecordStatus) time.Duration {
 	var d time.Duration
 	for _, r := range recs {
 		switch r.State {
 		case crd.RecordStatePending:
-			wait := backoffBase
-			if left, ok := h.blocked(r.Zone); ok && left > wait {
-				wait = left
-			}
-			if wait > d {
-				d = wait
-			}
+			d = max(d, backoffBase, h.recordWait(recordKeyOf(r.Zone, ref, r.Name, r.Type)))
 		case crd.RecordStateNotPublished:
 			if notPublishedRequeue > d {
 				d = notPublishedRequeue
@@ -277,5 +276,6 @@ func (h *Hub) finalizeSet(ctx context.Context, rs *crd.DNSRecordSet, zones []crd
 	if err := h.c.Patch(ctx, rs, client.MergeFrom(orig)); err != nil {
 		return fmt.Errorf("remove finalizer from record set %s/%s: %w", rs.Namespace, rs.Name, err)
 	}
+	h.forgetRecords(func(k recordKey) bool { return k.ref == ref })
 	return h.refreshChangedZones(ctx)
 }

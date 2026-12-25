@@ -86,11 +86,6 @@ func holdsHostedAddress(rs *crd.DNSRecordSet, apex, name string) bool {
 	return a || aaaa
 }
 
-// isAddress reports whether recordType is an address record type.
-func isAddress(recordType string) bool {
-	return recordType == recordA || recordType == recordAAAA
-}
-
 // refusedBy is the reason shown on a record that lost its name to winner.
 func refusedBy(winner *crd.DNSRecordSet) string {
 	if winner.Spec.Owner.Kind == crd.OwnerKindAdmin {
@@ -135,6 +130,11 @@ func (a hostedClaim) beats(b hostedClaim) bool {
 // The address records of a name (A and AAAA) go to one set: a server cannot
 // add an AAAA record next to the A record of another server or of an admin.
 // Admin record sets may share a name between them, one type each.
+//
+// A record the zone manager would refuse gets a reason of its own and is left
+// out, because the zone manager refuses the whole zone for one bad record. A
+// server's SRV record is served only under a hostname the server holds or may
+// share (see sharedHost).
 func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, adminNamespace string) ([]managerapi.Record, map[types.NamespacedName][]crd.RecordStatus) {
 	ordered := slices.Clone(sets)
 	slices.SortStableFunc(ordered, func(a, b crd.DNSRecordSet) int {
@@ -165,7 +165,10 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 				continue
 			}
 			for _, rec := range rs.Spec.Records {
-				if inZone(rs, rec.Name) {
+				if !inZone(rs, rec.Name) {
+					continue
+				}
+				if rec, reason := checkedHostedRecord(rs, z, rec); reason == "" {
 					visit(rs, rec)
 				}
 			}
@@ -196,17 +199,42 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 		}
 		return owner
 	}
-	// Second pass: who gets each name and type.
 	winners := map[string]hostedClaim{}
-	claims(func(rs *crd.DNSRecordSet, rec crd.RecordSpec) {
-		if addressTaken(rs, rec) != nil {
-			return
-		}
+	claim := func(rs *crd.DNSRecordSet, rec crd.RecordSpec) {
 		k := recKey(rec.Name, rec.Type)
 		_, held := holdsHosted(rs, z.Spec.Zone, rec.Name, rec.Type)
 		c := hostedClaim{set: rs, held: held}
 		if cur, ok := winners[k]; !ok || (cur.set != rs && c.beats(cur)) {
 			winners[k] = c
+		}
+	}
+	// Second pass: who gets each name and address type.
+	claims(func(rs *crd.DNSRecordSet, rec crd.RecordSpec) {
+		if isAddress(rec.Type) && addressTaken(rs, rec) == nil {
+			claim(rs, rec)
+		}
+	})
+	// srvRefused returns why a server's SRV record is not served under its
+	// hostname, or "". It needs the address winners of the second pass.
+	srvRefused := func(rs *crd.DNSRecordSet, rec crd.RecordSpec) string {
+		if rec.Type != recordSRV || rs.Spec.Owner.Kind != crd.OwnerKindGameServer {
+			return ""
+		}
+		for _, v := range rec.Values {
+			host, ok := srvTarget(v)
+			if !ok || !inZone(rs, host) {
+				continue
+			}
+			if reason := sharedHost(rs, host, addressOwners[host].set, winners); reason != "" {
+				return reason
+			}
+		}
+		return ""
+	}
+	// Third pass: who gets each name of the other types.
+	claims(func(rs *crd.DNSRecordSet, rec crd.RecordSpec) {
+		if !isAddress(rec.Type) && srvRefused(rs, rec) == "" {
+			claim(rs, rec)
 		}
 	})
 
@@ -227,10 +255,17 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 			st := crd.RecordStatus{Name: rec.Name, Type: rec.Type, Zone: z.Spec.Zone}
 			k := recKey(rec.Name, rec.Type)
 			win := winners[k]
+			rec, invalid := checkedHostedRecord(rs, z, rec)
 			switch {
 			case misplaced(rs):
 				st.State = crd.RecordStateNotPublished
 				st.Reason = "Not published: Admin record sets must be in the release namespace"
+			case invalid != "":
+				st.State = crd.RecordStateNotPublished
+				st.Reason = invalid
+			case srvRefused(rs, rec) != "":
+				st.State = crd.RecordStateNotPublished
+				st.Reason = srvRefused(rs, rec)
 			case addressTaken(rs, rec) != nil:
 				st.State = crd.RecordStateNotPublished
 				st.Reason = refusedBy(addressTaken(rs, rec))
@@ -239,12 +274,7 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 				st.Reason = refusedBy(win.set)
 			default:
 				served[k] = true
-				recs = append(recs, managerapi.Record{
-					Name:   dnsname.Canonical(rec.Name),
-					Type:   rec.Type,
-					TTL:    recordTTL(rs, z, rec),
-					Values: append([]string(nil), rec.Values...),
-				})
+				recs = append(recs, hostedRecord(rs, z, rec))
 				st.State = crd.RecordStatePublished
 				st.AppliedValues = append([]string(nil), rec.Values...)
 				// The time the holder was last written stays with it while
@@ -262,6 +292,51 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Type, b.Type))
 	})
 	return recs, statuses
+}
+
+// sharedHost returns why server rs may not publish an SRV record at host in a
+// hosted zone, or "" when it may. holder is the set that has the address
+// records of host (nil when there is none) and winners the served records by
+// name and type. The rule is the one provider zones apply (see hostReady): the
+// server holds the hostname, or shares it with a server of its own namespace,
+// or with an admin record, that has the same address.
+func sharedHost(rs *crd.DNSRecordSet, host string, holder *crd.DNSRecordSet, winners map[string]hostedClaim) string {
+	if holder == rs {
+		return ""
+	}
+	own := ownAddresses(rs, host)
+	noAddress := "Not published: no address record for " + host
+	if holder == nil {
+		// Nobody has an address record here. When the server asked for one, it
+		// was refused, and the SRV record would point at nothing.
+		if len(own) > 0 {
+			return noAddress
+		}
+		return ""
+	}
+	if holder.Spec.Owner.Kind == crd.OwnerKindGameServer && holder.Namespace != rs.Namespace {
+		return refusedBy(holder)
+	}
+	if len(own) == 0 {
+		return noAddress
+	}
+	for _, t := range []string{recordA, recordAAAA} {
+		values, wanted := own[t]
+		if !wanted {
+			continue
+		}
+		win, ok := winners[recKey(host, t)]
+		switch {
+		case !ok:
+			return noAddress
+		case sameSet(ownAddresses(win.set, host)[t], values):
+		case win.set.Spec.Owner.Kind == crd.OwnerKindAdmin:
+			return refusedBy(win.set)
+		default:
+			return "Not published: " + host + " points to server " + win.set.Spec.Owner.Name + "'s address"
+		}
+	}
+	return ""
 }
 
 // nextSerial returns the zone serial for a new content: YYYYMMDDnn for today,
