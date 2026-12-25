@@ -61,10 +61,55 @@ type hostedMemo struct {
 	journal []crd.JournalEntry
 }
 
+// holdsHosted reports whether rs is the current holder of record name/type in
+// hosted zone apex: its status says the record is published, or was published
+// and is waiting (paused zone, zone manager not accepting content).
+func holdsHosted(rs *crd.DNSRecordSet, apex, name, recordType string) (*metav1.Time, bool) {
+	k := recKey(name, recordType)
+	for i := range rs.Status.Records {
+		st := &rs.Status.Records[i]
+		if dnsname.Canonical(st.Zone) != dnsname.Canonical(apex) || recKey(st.Name, st.Type) != k {
+			continue
+		}
+		if st.State == crd.RecordStatePublished || (st.State == crd.RecordStatePending && st.LastAppliedTime != nil) {
+			return st.LastAppliedTime, true
+		}
+	}
+	return nil, false
+}
+
+// hostedClaim is one record set asking for one name and type in a hosted zone.
+type hostedClaim struct {
+	set  *crd.DNSRecordSet
+	held bool
+}
+
+// beats reports whether claim a gets the name before claim b: an Admin record
+// set first, then the set that already holds the name, then the older set,
+// then the first by namespace and name.
+func (a hostedClaim) beats(b hostedClaim) bool {
+	aAdmin := a.set.Spec.Owner.Kind == crd.OwnerKindAdmin
+	bAdmin := b.set.Spec.Owner.Kind == crd.OwnerKindAdmin
+	if aAdmin != bAdmin {
+		return aAdmin
+	}
+	if a.held != b.held {
+		return a.held
+	}
+	return cmp.Or(
+		a.set.CreationTimestamp.Compare(b.set.CreationTimestamp.Time),
+		cmp.Compare(a.set.Namespace, b.set.Namespace),
+		cmp.Compare(a.set.Name, b.set.Name),
+	) < 0
+}
+
 // buildHosted returns the records a hosted zone serves and the per-record
 // status of every record set routed to it (spec 046, FR-015, FR-019a).
-// Admin record sets win over GameServer record sets of the same name and type;
-// among GameServer sets the first by namespace and name wins.
+// Admin record sets win over GameServer record sets of the same name and type.
+// Otherwise the set that already holds a name keeps it (spec 046, Edge Cases:
+// "the first owner keeps it"), so a set that asks for the name later never
+// replaces it. When no set holds the name yet, the oldest set wins, then the
+// first by namespace and name.
 func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, adminNamespace string) ([]managerapi.Record, map[types.NamespacedName][]crd.RecordStatus) {
 	ordered := slices.Clone(sets)
 	slices.SortStableFunc(ordered, func(a, b crd.DNSRecordSet) int {
@@ -78,12 +123,37 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 		}
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
 	})
-
-	type winner struct {
-		admin  bool
-		reason string
+	inZone := func(rs *crd.DNSRecordSet, name string) bool {
+		zz := zoneFor(rs, name, zones)
+		return zz != nil && dnsname.Canonical(zz.Spec.Zone) == dnsname.Canonical(z.Spec.Zone)
 	}
-	won := map[string]winner{}
+	// Admin record sets count only in the release namespace; one made
+	// elsewhere is refused with a reason instead of staying Pending.
+	misplaced := func(rs *crd.DNSRecordSet) bool {
+		return rs.Spec.Owner.Kind == crd.OwnerKindAdmin && rs.Namespace != adminNamespace
+	}
+
+	// First pass: who gets each name and type.
+	winners := map[string]hostedClaim{}
+	for i := range ordered {
+		rs := &ordered[i]
+		if !rs.DeletionTimestamp.IsZero() || misplaced(rs) {
+			continue
+		}
+		for _, rec := range rs.Spec.Records {
+			if !inZone(rs, rec.Name) {
+				continue
+			}
+			k := recKey(rec.Name, rec.Type)
+			_, held := holdsHosted(rs, z.Spec.Zone, rec.Name, rec.Type)
+			c := hostedClaim{set: rs, held: held}
+			if cur, ok := winners[k]; !ok || (cur.set != rs && c.beats(cur)) {
+				winners[k] = c
+			}
+		}
+	}
+
+	served := map[string]bool{}
 	var recs []managerapi.Record
 	statuses := map[types.NamespacedName][]crd.RecordStatus{}
 
@@ -92,29 +162,26 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 		if !rs.DeletionTimestamp.IsZero() {
 			continue
 		}
-		// Admin record sets count only in the release namespace; one made
-		// elsewhere is refused with a reason instead of staying Pending.
-		misplaced := rs.Spec.Owner.Kind == crd.OwnerKindAdmin && rs.Namespace != adminNamespace
 		key := keyOf(rs)
 		for _, rec := range rs.Spec.Records {
-			zz := zoneFor(rs, rec.Name, zones)
-			if zz == nil || dnsname.Canonical(zz.Spec.Zone) != dnsname.Canonical(z.Spec.Zone) {
+			if !inZone(rs, rec.Name) {
 				continue
 			}
 			st := crd.RecordStatus{Name: rec.Name, Type: rec.Type, Zone: z.Spec.Zone}
 			k := recKey(rec.Name, rec.Type)
-			if misplaced {
+			win := winners[k]
+			switch {
+			case misplaced(rs):
 				st.State = crd.RecordStateNotPublished
 				st.Reason = "Not published: Admin record sets must be in the release namespace"
-			} else if prev, taken := won[k]; taken {
+			case win.set != rs || served[k]:
 				st.State = crd.RecordStateNotPublished
-				st.Reason = prev.reason
-			} else {
-				reason := "Not published: name owned by server " + rs.Spec.Owner.Name
-				if rs.Spec.Owner.Kind == crd.OwnerKindAdmin {
-					reason = "Not published: name is set by an admin record"
+				st.Reason = "Not published: name owned by server " + win.set.Spec.Owner.Name
+				if win.set.Spec.Owner.Kind == crd.OwnerKindAdmin {
+					st.Reason = "Not published: name is set by an admin record"
 				}
-				won[k] = winner{admin: rs.Spec.Owner.Kind == crd.OwnerKindAdmin, reason: reason}
+			default:
+				served[k] = true
 				recs = append(recs, managerapi.Record{
 					Name:   dnsname.Canonical(rec.Name),
 					Type:   rec.Type,
@@ -123,6 +190,13 @@ func buildHosted(z *crd.DNSZone, zones []crd.DNSZone, sets []crd.DNSRecordSet, a
 				})
 				st.State = crd.RecordStatePublished
 				st.AppliedValues = append([]string(nil), rec.Values...)
+				// The time the holder was last written stays with it while
+				// the record waits (paused zone, zone manager down), so the
+				// next build still knows who holds the name.
+				if applied, held := holdsHosted(rs, z.Spec.Zone, rec.Name, rec.Type); held && applied != nil {
+					t := *applied
+					st.LastAppliedTime = &t
+				}
 			}
 			statuses[key] = append(statuses[key], st)
 		}
@@ -350,6 +424,7 @@ func (h *Hub) writeHostedStatuses(ctx context.Context, apex string, statuses map
 	return nil
 }
 
+// setStatuses gives every record of statuses the same state and reason.
 func setStatuses(statuses map[types.NamespacedName][]crd.RecordStatus, state, reason string) {
 	for k := range statuses {
 		for i := range statuses[k] {
@@ -357,7 +432,11 @@ func setStatuses(statuses map[types.NamespacedName][]crd.RecordStatus, state, re
 			s.State = state
 			s.Reason = reason
 			s.AppliedValues = nil
-			s.LastAppliedTime = nil
+			// A record that waits keeps the time it was last written: it
+			// marks the set as the holder of the name (see holdsHosted).
+			if state != crd.RecordStatePending {
+				s.LastAppliedTime = nil
+			}
 		}
 	}
 }
