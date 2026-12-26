@@ -16,8 +16,9 @@ const (
 	identityScheme = "spiffe"
 	identityHost   = "gameplane.internal"
 
-	roleHub     = "dns-hub"
-	roleManager = "dns-manager"
+	roleHub        = "dns-hub"
+	roleManager    = "dns-manager"
+	roleMonitoring = "monitoring"
 )
 
 var errNoIdentity = errors.New("managerapi: certificate carries no Gameplane identity")
