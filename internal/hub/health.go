@@ -58,10 +58,7 @@ func (h *Hub) CheckHealth(ctx context.Context) error {
 		now := h.now()
 		if err == nil {
 			wasDown := st.unreachable
-			restarted := st.instance != "" && resp.Instance != "" && resp.Instance != st.instance
-			if resp.Instance != "" {
-				st.instance = resp.Instance
-			}
+			restarted := h.swapInstance(st, resp.Instance)
 			st.lastOK = now
 			st.failingSince = time.Time{}
 			st.unreachable = false
@@ -93,6 +90,46 @@ func (h *Hub) CheckHealth(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// swapInstance stores the process instance a manager reported and reports
+// whether it replaces another one. An empty instance changes nothing.
+func (h *Hub) swapInstance(st *managerHealth, instance string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if instance == "" {
+		return false
+	}
+	restarted := st.instance != "" && instance != st.instance
+	st.instance = instance
+	return restarted
+}
+
+// learnInstance asks manager name for its process instance when the hub does
+// not know it yet. It runs before hosted content is sent: the first health
+// check comes healthInterval after the hub starts, so without it a zone
+// manager that restarts between that first send and the check would look like
+// the one that got the content, and stay empty. A failed call is left to the
+// send that follows, which reports it.
+func (h *Hub) learnInstance(ctx context.Context, name string, m managerapi.Manager) {
+	st := h.healthOf(name)
+	h.mu.Lock()
+	known := st.instance != ""
+	h.mu.Unlock()
+	if known {
+		return
+	}
+	callCtx, cancel := context.WithTimeout(ctx, healthCallTimeout)
+	defer cancel()
+	resp, err := m.Health(callCtx)
+	if err != nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if st.instance == "" {
+		st.instance = resp.Instance
+	}
 }
 
 // healthResult is one manager's answer to a health check.
