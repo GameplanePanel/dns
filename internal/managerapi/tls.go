@@ -116,7 +116,7 @@ func DialTLS(certFile, keyFile, caFile string, timeout time.Duration) func(ctx c
 func loadIdentity(certFile, keyFile, caFile string) (tls.Certificate, *x509.CertPool, error) {
 	files, err := readGeneration(certFile, keyFile, caFile)
 	if err != nil {
-		return tls.Certificate{}, nil, err
+		return tls.Certificate{}, nil, fmt.Errorf("managerapi: load key pair and CA: %w", err)
 	}
 	cert, err := tls.X509KeyPair(files[0], files[1])
 	if err != nil {
@@ -147,13 +147,13 @@ func readGeneration(paths ...string) ([][]byte, error) {
 			case err == nil:
 				folder = filepath.Join(dir, target)
 			case !errors.Is(err, fs.ErrNotExist):
-				return nil, fmt.Errorf("managerapi: resolve the mounted certificate: %w", err)
+				return nil, fmt.Errorf("resolve the mounted certificate: %w", err)
 			}
 			folders[dir] = folder
 		}
 		data, err := os.ReadFile(filepath.Join(folder, filepath.Base(path)))
 		if err != nil {
-			return nil, fmt.Errorf("managerapi: read %s: %w", path, err)
+			return nil, fmt.Errorf("read %s: %w", path, err)
 		}
 		out = append(out, data)
 	}
