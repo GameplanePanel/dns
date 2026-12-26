@@ -480,6 +480,7 @@ func (h *Hub) syncHosted(ctx context.Context, apex string, drop bool) (map[types
 	if err != nil {
 		return nil, err
 	}
+	h.learnInstance(ctx, zoneManagerKey, m)
 	resp, err := m.PutHosted(ctx, apex, next.last)
 	if err != nil {
 		if isUnreachable(err) {
