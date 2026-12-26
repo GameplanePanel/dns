@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -65,7 +64,7 @@ func run(args []string) error {
 	tlsKey := fs.String("tls-key", "", "client key for the managers")
 	tlsCA := fs.String("tls-ca", "", "CA that signed the managers' certificates")
 	leaderElect := fs.Bool("leader-elect", false, "run leader election before reconciling")
-	metricsAddr := fs.String("metrics-bind-address", ":8443", "address the metrics endpoint binds to (HTTPS only; \"0\" turns it off)")
+	metricsAddr := fs.String("metrics-bind-address", ":8443", "address the metrics endpoint binds to (mTLS, for the monitoring certificate; \"0\" turns it off)")
 	probeAddr := fs.String("health-probe-bind-address", ":8081", "address the health probes bind to")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -96,7 +95,7 @@ func run(args []string) error {
 	}
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:                  scheme,
-		Metrics:                 metricsOptions(*metricsAddr, *tlsCert, *tlsKey),
+		Metrics:                 metricsOptions(*metricsAddr, *tlsCert, *tlsKey, *tlsCA),
 		HealthProbeBindAddress:  *probeAddr,
 		LeaderElection:          *leaderElect,
 		LeaderElectionID:        "dns-hub.gameplane.local",
@@ -175,22 +174,18 @@ func buildManagers(values []string, certFile, keyFile, caFile string) (map[strin
 	return out, nil
 }
 
-// metricsOptions serves the metrics endpoint over HTTPS only (TLS 1.3). It uses
-// the hub's own certificate when the certificate and key files share a
-// directory, as they do in a mounted Secret; otherwise controller-runtime
-// generates a self-signed certificate. Plain HTTP is never served.
-func metricsOptions(addr, certFile, keyFile string) metricsserver.Options {
-	opts := metricsserver.Options{
+// metricsOptions serves the metrics endpoint over mTLS only, with the hub's own
+// certificate, to the part that holds the monitoring certificate. Without a
+// certificate there is no metrics endpoint.
+func metricsOptions(addr, certFile, keyFile, caFile string) metricsserver.Options {
+	if certFile == "" || keyFile == "" || caFile == "" {
+		return metricsserver.Options{BindAddress: "0"}
+	}
+	return metricsserver.Options{
 		BindAddress:   addr,
 		SecureServing: true,
 		TLSOpts: []func(*tls.Config){func(c *tls.Config) {
-			c.MinVersion = tls.VersionTLS13
+			managerapi.ConfigureMetrics(c, certFile, keyFile, caFile)
 		}},
 	}
-	if dir := filepath.Dir(certFile); certFile != "" && keyFile != "" && dir == filepath.Dir(keyFile) {
-		opts.CertDir = dir
-		opts.CertName = filepath.Base(certFile)
-		opts.KeyName = filepath.Base(keyFile)
-	}
-	return opts
 }
