@@ -158,7 +158,7 @@ func (c *Client) GetRecords(ctx context.Context) ([]managerapi.Record, error) {
 	if err != nil {
 		return nil, c.apiError(ctx, err)
 	}
-	return rrset.Group(recs, c.origin, readValue)
+	return rrset.Group(recs, c.origin, readValue(c.origin))
 }
 
 // PutRecords implements providers.Provider: each named set is replaced by the
@@ -348,13 +348,17 @@ func (c *Client) relativeName(name string) (string, error) {
 	return libdns.RelativeName(n, c.origin), nil
 }
 
-// normalizeValue drops the trailing dot of a fully qualified target in the
-// record types whose data holds a name (CNAME, MX, NS, PTR, SRV). OVH stores
-// the target without it, so the library's value match only succeeds on the
-// trimmed form, on both the requested side and the stored side.
+// normalizeValue puts the value of a record that holds a name (CNAME, MX, NS,
+// PTR, SRV) in the form that is written to OVH and compared with what it stores.
+//
+// OVH reads a target without a trailing dot as relative to the zone and appends
+// the zone to it, so an SRV target always keeps its dot. SRV is the only one of
+// these types the hub publishes; the others are compared without the dot.
 func normalizeValue(typ, data string) string {
 	switch typ {
-	case "CNAME", "MX", "NS", "PTR", "SRV":
+	case "SRV":
+		return strings.TrimSuffix(data, ".") + "."
+	case "CNAME", "MX", "NS", "PTR":
 		if len(data) > 1 {
 			return strings.TrimSuffix(data, ".")
 		}
@@ -362,14 +366,17 @@ func normalizeValue(typ, data string) string {
 	return data
 }
 
-// readValue is normalizeValue for the values handed to the hub, except for SRV:
-// the protocol writes an SRV target with its trailing dot, and the hub would
-// see a target without it as a change and write the record on every reconcile.
-func readValue(typ, data string) string {
-	if typ == "SRV" {
-		return strings.TrimSuffix(data, ".") + "."
+// readValue returns the function that gives the hub a stored value. An SRV
+// target stored without a trailing dot is returned as OVH serves it, with the
+// zone appended, so the hub sees that it differs from the wanted one and
+// writes it again.
+func readValue(origin string) func(typ, data string) string {
+	return func(typ, data string) string {
+		if typ == "SRV" && !strings.HasSuffix(data, ".") {
+			return data + "." + origin + "."
+		}
+		return normalizeValue(typ, data)
 	}
-	return normalizeValue(typ, data)
 }
 
 // zoneURL is the API path of the zone.
