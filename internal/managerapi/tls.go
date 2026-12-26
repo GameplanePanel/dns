@@ -151,7 +151,7 @@ func readGeneration(paths ...string) ([][]byte, error) {
 			}
 			folders[dir] = folder
 		}
-		data, err := os.ReadFile(filepath.Join(folder, filepath.Base(path)))
+		data, err := fs.ReadFile(os.DirFS(folder), filepath.Base(path))
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", path, err)
 		}
