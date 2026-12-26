@@ -27,7 +27,8 @@ go build ./...          # inside a Gameplane checkout: GOWORK=off go build ./...
 
 That compile check is the only one to run locally: tests, lint and coverage run
 in CI. CI (`.github/workflows/ci.yaml`) runs Gameplane's shared `go-component.yaml`
-workflow: lint, race tests with the `.testcoverage.yml` gate, govulncheck and the
-two image builds. The images are built and published from the Gameplane repository
+workflow: lint, race tests with the `.testcoverage.yml` gate, govulncheck, the
+two image builds and, on pull requests, the Gameplane kind e2e tests that the
+pointer bump would select. The images are built and published from the Gameplane repository
 root (`make image-dns-hub`, `make image-dns-manager`), because the Dockerfiles copy
 `dns/...` from that build context. Contributor rules: [`AGENTS.md`](AGENTS.md).
