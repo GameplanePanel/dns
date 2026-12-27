@@ -114,7 +114,7 @@ func DialTLS(certFile, keyFile, caFile string, timeout time.Duration) func(ctx c
 
 // loadIdentity reads the certificate, its key and the trusted CA.
 func loadIdentity(certFile, keyFile, caFile string) (tls.Certificate, *x509.CertPool, error) {
-	files, err := readGeneration(certFile, keyFile, caFile)
+	files, err := againIfMissing(func() ([][]byte, error) { return readGeneration(certFile, keyFile, caFile) })
 	if err != nil {
 		return tls.Certificate{}, nil, fmt.Errorf("managerapi: load key pair and CA: %w", err)
 	}
