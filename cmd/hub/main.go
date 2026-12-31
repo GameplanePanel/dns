@@ -14,10 +14,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/GameplanePanel/gameplane/dns/internal/crd"
@@ -174,6 +176,20 @@ func buildManagers(values []string, certFile, keyFile, caFile string) (map[strin
 	return out, nil
 }
 
+var refusedCallers = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "gameplane_tls_refused_callers_total",
+	Help: "Callers turned away because of their certificate, by reason.",
+}, []string{"reason"})
+
+func init() { metrics.Registry.MustRegister(refusedCallers) }
+
+// callerRefused logs and counts a refused caller. Only the name in its
+// certificate is logged.
+func callerRefused(reason, caller string) {
+	ctrl.Log.WithName("metrics").Info("caller refused", "caller", caller, "reason", reason)
+	refusedCallers.WithLabelValues(reason).Inc()
+}
+
 // metricsOptions serves the metrics endpoint over mTLS only, with the hub's own
 // certificate, to the part that holds the monitoring certificate. Without a
 // certificate there is no metrics endpoint.
@@ -185,7 +201,7 @@ func metricsOptions(addr, certFile, keyFile, caFile string) metricsserver.Option
 		BindAddress:   addr,
 		SecureServing: true,
 		TLSOpts: []func(*tls.Config){func(c *tls.Config) {
-			managerapi.ConfigureMetrics(c, certFile, keyFile, caFile)
+			managerapi.ConfigureMetrics(c, certFile, keyFile, caFile, callerRefused)
 		}},
 	}
 }

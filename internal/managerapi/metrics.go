@@ -3,13 +3,15 @@ package managerapi
 import (
 	"crypto/tls"
 	"errors"
+	"fmt"
 )
 
 // ConfigureMetrics makes config serve the hub's metrics over TLS 1.3 to one
 // caller: the part whose certificate names it as the monitoring of this
 // install. The files are read again for every connection, so a renewed
 // certificate needs no restart, and a missing one fails the handshake.
-func ConfigureMetrics(config *tls.Config, certFile, keyFile, caFile string) {
+// onRefused is told about every refused caller, to log and count it.
+func ConfigureMetrics(config *tls.Config, certFile, keyFile, caFile string, onRefused func(reason, caller string)) {
 	config.MinVersion = tls.VersionTLS13
 	config.GetCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 		return nil, errors.New("managerapi: no certificate was chosen for this connection")
@@ -24,13 +26,15 @@ func ConfigureMetrics(config *tls.Config, certFile, keyFile, caFile string) {
 			NextProtos:             []string{"h2", "http/1.1"},
 			Certificates:           []tls.Certificate{cert},
 			ClientCAs:              pool,
-			ClientAuth:             tls.RequireAndVerifyClientCert,
+			ClientAuth:             tls.RequestClientCert,
 			SessionTicketsDisabled: true,
 			VerifyConnection: func(cs tls.ConnectionState) error {
-				if len(cs.PeerCertificates) == 0 {
-					return errors.New("managerapi: client presented no certificate")
+				reason, caller := refusal(cs.PeerCertificates, pool)
+				if reason == "" {
+					return nil
 				}
-				return checkRole(cs.PeerCertificates[0], roleMonitoring)
+				onRefused(reason, caller)
+				return fmt.Errorf("managerapi: the caller %q may not read the metrics: %s", caller, reason)
 			},
 		}, nil
 	}

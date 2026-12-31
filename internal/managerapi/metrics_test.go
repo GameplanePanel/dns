@@ -15,7 +15,9 @@ func TestMetricsNeedTheMonitoringCertificate(t *testing.T) {
 	certFile, keyFile := ca.issue(t, t.TempDir(), system+"dns-hub")
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
-	ConfigureMetrics(srv.TLS, certFile, keyFile, ca.file)
+	type refused struct{ reason, caller string }
+	refusals := make(chan refused, 1)
+	ConfigureMetrics(srv.TLS, certFile, keyFile, ca.file, func(reason, caller string) { refusals <- refused{reason, caller} })
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 
@@ -50,11 +52,22 @@ func TestMetricsNeedTheMonitoringCertificate(t *testing.T) {
 	if err := scrape(); err == nil {
 		t.Error("a caller without a certificate was let in")
 	}
-	for name, cert := range map[string]tls.Certificate{
-		"another part": as(ca, system+"dns-manager"), "no identity": as(ca, ""), "another install": as(other, system+"monitoring"),
+	if got := <-refusals; got != (refused{reason: refusedNoCertificate}) {
+		t.Errorf("no certificate: told %+v", got)
+	}
+	for name, tc := range map[string]struct {
+		cert   tls.Certificate
+		reason string
+	}{
+		"another part":    {as(ca, system+"dns-manager"), refusedRole},
+		"no identity":     {as(ca, ""), refusedRole},
+		"another install": {as(other, system+"monitoring"), refusedUnknownAuthority},
 	} {
-		if err := scrape(cert); err == nil {
-			t.Errorf("%s was let in", name)
+		if err := scrape(tc.cert); err == nil {
+			t.Fatalf("%s was let in", name)
+		}
+		if got := <-refusals; got.reason != tc.reason || name == "another part" && got.caller != system+"dns-manager" {
+			t.Errorf("%s: told %+v, want the reason %s", name, got, tc.reason)
 		}
 	}
 }
@@ -62,7 +75,7 @@ func TestMetricsNeedTheMonitoringCertificate(t *testing.T) {
 func TestMetricsWithoutAReadableCertificate(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "tls.crt")
 	config := &tls.Config{MinVersion: tls.VersionTLS13}
-	ConfigureMetrics(config, missing, missing, missing)
+	ConfigureMetrics(config, missing, missing, missing, nil)
 	if _, err := config.GetConfigForClient(nil); err == nil {
 		t.Error("a missing certificate did not fail the handshake")
 	}
