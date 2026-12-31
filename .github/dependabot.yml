@@ -12,6 +12,12 @@ updates:
       prefix: "chore(deps)"
       include: "scope"
     open-pull-requests-limit: 5
+    # Paused: Kubernetes 0.38. controller-runtime v0.25 supports 0.37
+    # only. Patch and security updates still come. Remove this once a
+    # controller-runtime release supports 0.38.
+    ignore:
+      - dependency-name: "k8s.io/*"
+        update-types: ["version-update:semver-minor"]
     groups:
       dns-minor-patch:
         update-types: ["minor", "patch"]
