@@ -74,7 +74,7 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&cfg.tlsCert, "tls-cert", "", "manager certificate (PEM)")
 	fs.StringVar(&cfg.tlsKey, "tls-key", "", "manager private key (PEM)")
 	fs.StringVar(&cfg.tlsCA, "tls-ca", "", "CA that signed the hub's client certificate (PEM)")
-	fs.StringVar(&cfg.hubCN, "hub-cn", "", "common name of the one allowed hub client certificate")
+	fs.StringVar(&cfg.hubCN, "hub-cn", "", "common name of the hub's client certificate; used only while the certificates name no part")
 	fs.StringVar(&cfg.dnsListen, "dns-listen", ":53", "address of the zone manager DNS listener (provider zone only)")
 	if err := fs.Parse(args); err != nil {
 		return config{}, fmt.Errorf("parse flags: %w", err)

@@ -154,17 +154,16 @@ func buildManagers(values []string, certFile, keyFile, caFile string) (map[strin
 		if err != nil || u.Scheme != "https" || u.Host == "" {
 			return nil, fmt.Errorf("--manager-url %q: the address must be an https URL", v)
 		}
-		tlsCfg, err := managerapi.TLSConfigClient(certFile, keyFile, caFile, u.Hostname())
-		if err != nil {
+		// Names a bad file at the start; every connection reads the files again.
+		if _, err := managerapi.TLSConfigClient(certFile, keyFile, caFile, u.Hostname()); err != nil {
 			return nil, fmt.Errorf("load manager TLS for %s: %w", provider, err)
 		}
 		hc := &http.Client{
 			Timeout: managerCallTimeout,
 			// No proxy: managers are cluster Services reached directly.
 			Transport: &http.Transport{
-				TLSClientConfig:     tlsCfg,
-				TLSHandshakeTimeout: tlsHandshakeTimeout,
-				IdleConnTimeout:     idleConnTimeout,
+				DialTLSContext:  managerapi.DialTLS(certFile, keyFile, caFile, tlsHandshakeTimeout),
+				IdleConnTimeout: idleConnTimeout,
 			},
 		}
 		c, err := managerclient.NewClient(raw, hc)
