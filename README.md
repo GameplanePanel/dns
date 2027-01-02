@@ -10,6 +10,9 @@ binaries:
 | hub | `dns-hub` (`Dockerfile.hub`) | cluster-side hub that the operator and API talk to; it routes each zone to the manager that owns it |
 | manager | `dns-manager` (`Dockerfile.manager`) | one manager per DNS provider, which reads and writes records in that provider's zones; `--provider zone` is the hidden-primary zone manager that serves hosted zones to their secondaries |
 
+Gameplane installs both from the add-on chart `gameplane-dns`; see the
+[DNS guide](https://github.com/GameplanePanel/Gameplane/blob/master/docs/dns.md).
+
 Managers speak an mTLS HTTP/JSON protocol to the hub. Ownership of each record set is
 recorded in a marker TXT record so that a manager only changes records that Gameplane
 created.
